@@ -1,0 +1,25 @@
+@* Small inline help affordance: an "i" badge that reveals an explanatory bubble
+   on hover or keyboard focus. Text may contain simple HTML (e.g. <b>, <br>). *@
+<span class="fh" tabindex="0" role="note" aria-label="More information">
+    i
+    <span class="fh-bubble">
+        @if (Title is not null)
+        {
+            <span class="fh-title">@Title</span>
+        }
+        <span class="fh-body">@((MarkupString)Text)</span>
+        @if (Example is not null)
+        {
+            <span class="fh-ex"><b>Example:</b> @Example</span>
+        }
+    </span>
+</span>
+
+@code {
+    /// <summary>Main explanation. Simple inline HTML is allowed.</summary>
+    [Parameter, EditorRequired] public string Text { get; set; } = "";
+    /// <summary>Optional bold heading inside the bubble.</summary>
+    [Parameter] public string? Title { get; set; }
+    /// <summary>Optional worked example shown under the explanation.</summary>
+    [Parameter] public string? Example { get; set; }
+}

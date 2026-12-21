@@ -1,0 +1,139 @@
+@page "/policies"
+@rendermode InteractiveServer
+@attribute [Authorize]
+@using IncentiveEngine.Domain
+@inject ApiClient Api
+
+<PageTitle>Policies</PageTitle>
+
+<div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
+    <div>
+        <h1 class="mb-1">Policy Builder</h1>
+        <p class="text-muted mb-0">Create, configure and manage incentive policies. Open one to edit its components, slab tables and rules, manage its lifecycle, or round-trip a whole version through Excel.</p>
+    </div>
+    <a class="btn btn-primary" href="/policies/new">➕ New policy</a>
+</div>
+<hr class="mt-2 mb-3" />
+
+<div class="card mb-4 border-secondary-subtle">
+    <div class="card-body">
+        <h5 class="card-title">Upload a policy workbook</h5>
+        <p class="text-muted small mb-2">
+            Download a version below, edit it in Excel, then upload it here. The workbook's
+            <code>CompanyCode&nbsp;+&nbsp;PolicyCode&nbsp;+&nbsp;VersionNo</code> identify which version to
+            <strong>overwrite in place</strong> (a version that doesn't exist yet is created).
+        </p>
+        <div class="d-flex align-items-center gap-2 flex-wrap">
+            <InputFile OnChange="OnFileSelected" class="form-control" style="max-width:420px"
+                       accept=".xlsx" disabled="@uploading" />
+            @if (uploading)
+            {
+                <span class="spinner-border spinner-border-sm text-primary"></span>
+                <span class="text-muted small">Importing…</span>
+            }
+        </div>
+
+        @if (importResult is not null)
+        {
+            <div class="alert @(importResult.Success ? "alert-success" : "alert-danger") mt-3 mb-0 py-2">
+                <div>@importResult.Message</div>
+                @if (importResult.Warnings.Count > 0)
+                {
+                    <details class="mt-1">
+                        <summary>@importResult.Warnings.Count warning(s)</summary>
+                        <ul class="mb-0 small">
+                            @foreach (var w in importResult.Warnings) { <li>@w</li> }
+                        </ul>
+                    </details>
+                }
+            </div>
+        }
+        @if (uploadError is not null)
+        {
+            <div class="alert alert-danger mt-3 mb-0 py-2">@uploadError</div>
+        }
+    </div>
+</div>
+
+@if (versions is null)
+{
+    <p><em>Loading…</em></p>
+}
+else
+{
+    <table class="table table-hover align-middle">
+        <thead class="table-light">
+            <tr>
+                <th>Company</th><th>Policy</th><th>Engine type</th><th>Frequency</th>
+                <th>Version</th><th>Status</th><th>Effective</th><th>Approved by</th><th></th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var v in versions)
+            {
+                <tr>
+                    <td><span class="badge bg-secondary">@v.CompanyCode</span></td>
+                    <td>@v.PolicyName<br /><small class="text-muted">@v.PolicyCode</small></td>
+                    <td><code>@v.PolicyType</code></td>
+                    <td>@v.Frequency</td>
+                    <td>v@(v.VersionNo)</td>
+                    <td><span class="badge @StatusClass(v.Status)">@v.Status</span></td>
+                    <td>@v.EffectiveFrom.ToString("dd MMM yyyy")@(v.EffectiveTo is null ? "" : " – " + v.EffectiveTo.Value.ToString("dd MMM yyyy"))</td>
+                    <td><small>@v.ApprovedBy</small></td>
+                    <td class="text-nowrap">
+                        <a class="btn btn-sm btn-outline-primary" href="/policies/@v.PolicyVersionId">Open</a>
+                        <a class="btn btn-sm btn-outline-success" target="_blank" rel="noopener"
+                           href="@($"{Api.BaseUrl}/api/policy-versions/{v.PolicyVersionId}/export.xlsx")">⬇ Excel</a>
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+
+@code {
+    private static string StatusClass(string status) => status switch
+    {
+        "Active"   => "badge-active",
+        "Approved" => "badge-approved",
+        "Draft"    => "badge-draft",
+        "Archived" => "badge-archived",
+        _          => "bg-secondary",
+    };
+
+    private IReadOnlyList<PolicyVersionListItemDto>? versions;
+    private bool uploading;
+    private PolicyImportResultDto? importResult;
+    private string? uploadError;
+
+    [CascadingParameter] private Task<AuthenticationState>? AuthState { get; set; }
+    private int? scopeCompanyId;   // null = all (admin); set = company user's company
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (AuthState is not null)
+        {
+            var user = (await AuthState).User;
+            scopeCompanyId = user.IsAdmin() ? null : user.CompanyId();
+        }
+        versions = await Api.GetPolicyVersionsAsync(scopeCompanyId);
+    }
+
+    private async Task OnFileSelected(InputFileChangeEventArgs e)
+    {
+        importResult = null; uploadError = null; uploading = true;
+        try
+        {
+            using var ms = new MemoryStream();
+            await e.File.OpenReadStream(maxAllowedSize: 16 * 1024 * 1024).CopyToAsync(ms);
+            ms.Position = 0;
+            importResult = await Api.ImportPolicyAsync(ms, e.File.Name);
+            if (importResult is null)
+                uploadError = "Upload failed — the API returned no result.";
+            else if (importResult.Success)
+                versions = await Api.GetPolicyVersionsAsync(scopeCompanyId); // refresh list (new version may appear)
+        }
+        catch (Exception ex) { uploadError = ex.Message; }
+        finally { uploading = false; }
+    }
+}

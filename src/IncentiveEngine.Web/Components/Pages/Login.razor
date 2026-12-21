@@ -1,0 +1,63 @@
+@page "/login"
+@layout IncentiveEngine.Web.Components.Layout.EmptyLayout
+
+<PageTitle>Sign in · Incentive Engine</PageTitle>
+
+@*
+    Static server-rendered page. The form is a real HTTP POST to /account/login
+    so the authentication cookie can be issued (not possible from an interactive circuit).
+*@
+
+<div class="auth-card">
+    <div class="auth-brand">
+        <div class="auth-logo">IE</div>
+        <div>
+            <div class="auth-title">Incentive Engine</div>
+            <div class="auth-subtitle">Dynamic Incentive Policy Platform</div>
+        </div>
+    </div>
+
+    <h1 class="auth-heading">Sign in</h1>
+    <p class="auth-hint">Use your company account to continue.</p>
+
+    @if (Message is not null)
+    {
+        <div class="auth-error" role="alert">@Message</div>
+    }
+
+    <form method="post" action="/account/login" class="auth-form">
+        <AntiforgeryToken />
+        <input type="hidden" name="returnUrl" value="@ReturnUrl" />
+
+        <label class="auth-label" for="username">Username</label>
+        <input id="username" name="username" class="auth-input" autocomplete="username"
+               autofocus required placeholder="e.g. admin" />
+
+        <label class="auth-label" for="password">Password</label>
+        <input id="password" name="password" type="password" class="auth-input"
+               autocomplete="current-password" required placeholder="••••••••" />
+
+        <button type="submit" class="auth-button">Sign in</button>
+    </form>
+
+    <div class="auth-demo">
+        <div class="auth-demo-title">Demo accounts</div>
+        <ul>
+            <li><span class="badge-admin">Admin</span> <code>admin</code> / <code>Admin@123</code> — MDL &amp; MDM</li>
+            <li><span class="badge-co">MDL</span> <code>mdl_user</code> / <code>Mdl@123</code></li>
+            <li><span class="badge-co">MDM</span> <code>mdm_user</code> / <code>Mdm@123</code></li>
+        </ul>
+    </div>
+</div>
+
+@code {
+    [SupplyParameterFromQuery] public string? Error { get; set; }
+    [SupplyParameterFromQuery] public string? ReturnUrl { get; set; }
+
+    private string? Message => Error switch
+    {
+        "1" => "Invalid username or password.",
+        "csrf" => "Your session expired. Please try again.",
+        _ => null
+    };
+}

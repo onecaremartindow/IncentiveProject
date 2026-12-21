@@ -1,0 +1,46 @@
+# ---- Build output ----
+bin/
+obj/
+[Bb]in/
+[Oo]bj/
+*.dll
+*.pdb
+*.exe
+
+# ---- Visual Studio / Rider / VS Code ----
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.userprefs
+
+# ---- .NET ----
+project.lock.json
+artifacts/
+*.nupkg
+
+# ---- Secrets / local config (DO NOT COMMIT) ----
+# Dev settings carry the real DB + Oracle credentials; keep them local.
+appsettings.Development.json
+appsettings.*.Local.json
+secrets.json
+.env
+*.local.json
+
+# ---- Confidential business documents ----
+# Incentive scheme PDFs / workbooks are confidential; keep out of source control.
+*.pdf
+*.xlsx
+*.xls
+
+# ---- OS noise ----
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# ---- Logs ----
+*.log
+
+# ---- SQL Server backups (data, not code) ----
+*.bak

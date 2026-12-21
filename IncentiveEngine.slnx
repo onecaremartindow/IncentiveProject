@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/IncentiveEngine.Api/IncentiveEngine.Api.csproj" />
+    <Project Path="src/IncentiveEngine.Domain/IncentiveEngine.Domain.csproj" />
+    <Project Path="src/IncentiveEngine.Infrastructure/IncentiveEngine.Infrastructure.csproj" />
+    <Project Path="src/IncentiveEngine.Web/IncentiveEngine.Web.csproj" />
+  </Folder>
+</Solution>

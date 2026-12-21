@@ -1,0 +1,124 @@
+@*
+    Reusable searchable dropdown (type-to-filter) used across the app.
+    Pure Blazor — no external JS — so behaviour is identical everywhere and works
+    on the InteractiveServer circuit. Filtering is in-memory and capped (MaxResults)
+    so very large option lists stay responsive.
+
+    Usage:
+        <SearchableSelect TValue="int"
+                          Options="@opts"
+                          @bind-Value="selectedId"
+                          @bind-Value:after="OnChanged"
+                          Placeholder="Search…" />
+    where opts is IReadOnlyList<SearchableSelectOption<int>>.
+*@
+@typeparam TValue
+
+<div class="ss @(_open ? "ss-open" : "") @(Disabled ? "ss-disabled" : "")" @onfocusout="HandleFocusOut">
+    <div class="ss-control" @onclick="Open">
+        <input class="form-select ss-input" type="text"
+               value="@Display"
+               @oninput="OnInput"
+               @onfocus="Open"
+               @onkeydown="OnKeyDown"
+               placeholder="@Placeholder"
+               disabled="@Disabled"
+               autocomplete="off" spellcheck="false" />
+    </div>
+    @if (_open && !Disabled)
+    {
+        var list = Filtered();
+        <div class="ss-menu" role="listbox">
+            @if (list.Count == 0)
+            {
+                <div class="ss-empty">No matches</div>
+            }
+            else
+            {
+                @foreach (var o in list)
+                {
+                    <div class="ss-option @(IsSelected(o) ? "ss-sel" : "")"
+                         role="option"
+                         @onmousedown:preventDefault="true"
+                         @onmousedown="() => Choose(o)">
+                        @o.Label
+                    </div>
+                }
+                @if (_truncated)
+                {
+                    <div class="ss-more">Showing first @MaxResults — keep typing to narrow…</div>
+                }
+            }
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter] public IReadOnlyList<SearchableSelectOption<TValue>> Options { get; set; } = [];
+    [Parameter] public TValue? Value { get; set; }
+    [Parameter] public EventCallback<TValue?> ValueChanged { get; set; }
+    [Parameter] public string? Placeholder { get; set; } = "Search…";
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public int MaxResults { get; set; } = 100;
+
+    private bool _open;
+    private string _query = "";
+    private bool _truncated;
+
+    // Closed: show the selected option's label. Open: show what the user is typing.
+    private string Display => _open ? _query : (SelectedLabel ?? "");
+
+    private string? SelectedLabel =>
+        Options.FirstOrDefault(IsSelected)?.Label;
+
+    private bool IsSelected(SearchableSelectOption<TValue> o) =>
+        EqualityComparer<TValue>.Default.Equals(o.Value, Value!);
+
+    private void Open()
+    {
+        if (Disabled || _open) return;
+        _open = true;
+        _query = "";          // start a fresh search showing the full (capped) list
+    }
+
+    private void OnInput(ChangeEventArgs e)
+    {
+        _query = e.Value?.ToString() ?? "";
+        _open = true;
+    }
+
+    private void OnKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape") _open = false;
+    }
+
+    private List<SearchableSelectOption<TValue>> Filtered()
+    {
+        IEnumerable<SearchableSelectOption<TValue>> q = Options;
+        var t = _query.Trim();
+        if (t.Length > 0)
+        {
+            q = Options.Where(o =>
+                o.Label.Contains(t, StringComparison.OrdinalIgnoreCase) ||
+                (o.Keywords is not null && o.Keywords.Contains(t, StringComparison.OrdinalIgnoreCase)));
+        }
+        var all = q.ToList();
+        _truncated = all.Count > MaxResults;
+        return _truncated ? all.Take(MaxResults).ToList() : all;
+    }
+
+    private async Task Choose(SearchableSelectOption<TValue> o)
+    {
+        _open = false;
+        _query = "";
+        if (!IsSelected(o))
+        {
+            Value = o.Value;
+            await ValueChanged.InvokeAsync(o.Value);
+        }
+    }
+
+    // Closing on blur is deferred by the option's preventDefault mousedown (which keeps
+    // focus on the input while a click is processed), so a genuine outside click closes it.
+    private void HandleFocusOut() => _open = false;
+}

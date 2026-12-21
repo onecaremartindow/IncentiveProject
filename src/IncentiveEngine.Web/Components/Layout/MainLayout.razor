@@ -1,0 +1,67 @@
+﻿@inherits LayoutComponentBase
+
+<div class="page">
+    <aside class="sidebar">
+        <NavMenu />
+    </aside>
+
+    <div class="main">
+        <header class="topbar">
+            <div class="topbar-title">
+                <span class="topbar-page">Incentive Engine</span>
+            </div>
+            <div class="topbar-right">
+                <AuthorizeView>
+                    <Authorized>
+                        @{ var u = context.User; }
+                        <div class="user-chip">
+                            <div class="user-meta">
+                                <span class="user-name">@u.DisplayName()</span>
+                                <span class="user-sub">
+                                    @if (u.IsAdmin())
+                                    {
+                                        <span class="role-pill role-admin">Admin</span>
+                                        <span class="scope-pill">MDL &amp; MDM</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="role-pill role-co">Company User</span>
+                                        <span class="scope-pill">@u.CompanyCode()</span>
+                                    }
+                                </span>
+                            </div>
+                            <div class="user-avatar">@Initials(u.DisplayName())</div>
+                        </div>
+                        <form method="post" action="/account/logout" class="logout-form">
+                            <AntiforgeryToken />
+                            <button type="submit" class="logout-btn" title="Sign out">Sign out</button>
+                        </form>
+                    </Authorized>
+                    <NotAuthorized>
+                        <a class="logout-btn" href="/login">Sign in</a>
+                    </NotAuthorized>
+                </AuthorizeView>
+            </div>
+        </header>
+
+        <main class="content">
+            @Body
+        </main>
+    </div>
+</div>
+
+<div id="blazor-error-ui" data-nosnippet>
+    An unhandled error has occurred.
+    <a href="." class="reload">Reload</a>
+    <span class="dismiss">🗙</span>
+</div>
+
+@code {
+    private static string Initials(string name)
+    {
+        var parts = name.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0) return "U";
+        if (parts.Length == 1) return parts[0][..1].ToUpperInvariant();
+        return (parts[0][..1] + parts[^1][..1]).ToUpperInvariant();
+    }
+}

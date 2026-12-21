@@ -1,0 +1,392 @@
+@page "/"
+@rendermode InteractiveServer
+@attribute [Authorize]
+@implements IDisposable
+@using System.Threading
+@inject ApiClient Api
+@inject IJSRuntime JS
+
+<PageTitle>Dashboard · Incentive Engine</PageTitle>
+
+<div class="page-head">
+    <div>
+        <h1>Analytics Dashboard</h1>
+        <p class="page-sub">Incentive performance across the latest calculation run @(isAdmin ? "for all companies" : $"for {userCompanyCode}").</p>
+    </div>
+</div>
+
+<div class="filter-bar">
+    <div class="filter-box">
+        <label>Company</label>
+        @if (isAdmin)
+        {
+            <SearchableSelect TValue="int" Options="CompanyOptions()"
+                              @bind-Value="selectedCompanyId" @bind-Value:after="OnCompanyChanged"
+                              Placeholder="Search company…" />
+        }
+        else
+        {
+            <div class="filter-fixed">@userCompanyCode</div>
+        }
+    </div>
+
+    <div class="filter-box">
+        <label>Year</label>
+        <SearchableSelect TValue="int" Options="YearOptions()"
+                          @bind-Value="selectedYear" @bind-Value:after="Load"
+                          Placeholder="Search year…" />
+    </div>
+
+    <div class="filter-box">
+        <label>Policy Type</label>
+        <SearchableSelect TValue="string" Options="FrequencyOptions()"
+                          @bind-Value="selectedFrequency" @bind-Value:after="Load"
+                          Placeholder="Search policy type…" />
+    </div>
+
+    <div class="filter-box">
+        <label>Business Unit</label>
+        <SearchableSelect TValue="int" Options="BuOptions()"
+                          @bind-Value="selectedBuId" @bind-Value:after="Load"
+                          Placeholder="Search business unit…" />
+    </div>
+
+    <div class="filter-box grow">
+        <label>Employee</label>
+        <input class="ie-input" type="search" placeholder="Search by name or code…"
+               value="@employeeSearch" @oninput="OnSearchInput" />
+    </div>
+
+    @if (HasActiveFilter)
+    {
+        <button class="ie-btn-clear" @onclick="ClearFiltersAsync">✕ Clear</button>
+    }
+</div>
+
+@if (loading)
+{
+    <div class="loading-panel"><span class="spinner"></span> Loading analytics…</div>
+}
+else if (data is null || !data.HasData)
+{
+    <div class="empty-panel">
+        <div class="empty-ico">▚</div>
+        <h3>No calculation data yet</h3>
+        <p>Run a policy in the <a href="run">Run Console</a> to populate the dashboard.</p>
+    </div>
+}
+else
+{
+    var k = data.Kpis;
+    <div class="kpi-grid">
+        <div class="kpi-card accent-indigo">
+            <div class="kpi-label">Total Payout</div>
+            <div class="kpi-value">PKR @k.TotalPayout.ToString("N0")</div>
+            <div class="kpi-foot">@k.CompanyCount compan@(k.CompanyCount == 1 ? "y" : "ies") · @k.RunCount run@(k.RunCount == 1 ? "" : "s")</div>
+        </div>
+        <div class="kpi-card accent-sky">
+            <div class="kpi-label">Employees Scored</div>
+            <div class="kpi-value">@k.EmployeeCount</div>
+            <div class="kpi-foot">@k.EligibleCount eligible</div>
+        </div>
+        <div class="kpi-card accent-green">
+            <div class="kpi-label">Eligibility Rate</div>
+            <div class="kpi-value">@k.EligiblePct.ToString("0.#")%</div>
+            <div class="kpi-foot">of scored employees</div>
+        </div>
+        <div class="kpi-card accent-amber">
+            <div class="kpi-label">Avg Achievement</div>
+            <div class="kpi-value">@k.AvgAchievementPct.ToString("0.#")%</div>
+            <div class="kpi-foot">portfolio target vs sales</div>
+        </div>
+    </div>
+
+    <div class="chart-grid">
+        <div class="chart-card span-2">
+            <div class="chart-head"><h3>Payout Growth Trend</h3><span class="chart-sub">latest run per period</span></div>
+            <div class="chart-body"><canvas id="trendChart"></canvas></div>
+        </div>
+        <div class="chart-card">
+            <div class="chart-head"><h3>Incentive Composition</h3></div>
+            <div class="chart-body"><canvas id="compChart"></canvas></div>
+        </div>
+
+        <div class="chart-card">
+            <div class="chart-head"><h3>Company Performance</h3><span class="chart-sub">total payout</span></div>
+            <div class="chart-body"><canvas id="companyChart"></canvas></div>
+        </div>
+        <div class="chart-card span-2">
+            <div class="chart-head"><h3>Target vs. Achievement</h3><span class="chart-sub">portfolio, scored period</span></div>
+            <div class="chart-body">
+                @if (data.TargetVsAchievement.Count > 0)
+                {
+                    <canvas id="targetChart"></canvas>
+                }
+                else
+                {
+                    <div class="mini-empty">No sales-target data for the scored period.</div>
+                }
+            </div>
+        </div>
+    </div>
+
+    <div class="chart-grid">
+        <div class="chart-card span-2">
+            <div class="chart-head"><h3>Top Earners</h3></div>
+            <div class="chart-body tall"><canvas id="topChart"></canvas></div>
+        </div>
+        <div class="chart-card">
+            <div class="chart-head"><h3>Company Breakdown</h3></div>
+            <div class="table-wrap">
+                <table class="ie-table">
+                    <thead><tr><th>Company</th><th class="r">Payout</th><th class="r">Emp.</th><th class="r">Elig.</th></tr></thead>
+                    <tbody>
+                        @foreach (var c in data.Companies)
+                        {
+                            <tr>
+                                <td><span class="co-badge">@c.Code</span></td>
+                                <td class="r">@c.TotalPayout.ToString("N0")</td>
+                                <td class="r">@c.EmployeeCount</td>
+                                <td class="r">@c.EligibleCount</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private bool isAdmin;
+    private int? userCompanyId;
+    private string? userCompanyCode;
+    private int selectedCompanyId;                 // admin filter: 0 = all
+    private IReadOnlyList<CompanyDto> allCompanies = [];
+
+    // Dynamic dashboard filters.
+    private int selectedYear;                      // 0 = all years
+    private string selectedFrequency = "";         // "" = all policy types
+    private int selectedBuId;                      // 0 = all business units
+    private string employeeSearch = "";
+    private DashboardFilterOptionsDto options = new([], [], []);
+    private Timer? searchDebounce;
+
+    private DashboardDto? data;
+    private bool loading = true;
+    private int dataVersion;
+    private int renderedVersion = -1;
+
+    [CascadingParameter] private Task<AuthenticationState>? AuthState { get; set; }
+
+    private int? ScopeCompanyId => isAdmin
+        ? (selectedCompanyId == 0 ? (int?)null : selectedCompanyId)
+        : userCompanyId;
+
+    private bool HasActiveFilter =>
+        selectedYear != 0 || !string.IsNullOrEmpty(selectedFrequency) ||
+        selectedBuId != 0 || !string.IsNullOrWhiteSpace(employeeSearch);
+
+    // Professional palette (indigo / sky / green / amber / red / violet).
+    private static readonly string[] Palette =
+        ["#6366f1", "#0ea5e9", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#14b8a6", "#ec4899"];
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (AuthState is not null)
+        {
+            var user = (await AuthState).User;
+            isAdmin = user.IsAdmin();
+            userCompanyId = user.CompanyId();
+            userCompanyCode = user.CompanyCode();
+        }
+        if (isAdmin)
+            allCompanies = await Api.GetCompaniesAsync();
+
+        await LoadOptions();
+        await Load();
+    }
+
+    // (Re)loads the dependent filter values for the current company scope and drops any
+    // selected year / type / BU that is no longer valid for the new scope.
+    private async Task LoadOptions()
+    {
+        options = await Api.GetDashboardOptionsAsync(ScopeCompanyId) ?? new([], [], []);
+        if (selectedYear != 0 && !options.Years.Contains(selectedYear)) selectedYear = 0;
+        if (!string.IsNullOrEmpty(selectedFrequency) && !options.Frequencies.Contains(selectedFrequency)) selectedFrequency = "";
+        if (selectedBuId != 0 && !options.BusinessUnits.Any(b => b.BusinessUnitId == selectedBuId)) selectedBuId = 0;
+    }
+
+    private async Task Load()
+    {
+        loading = true;
+        StateHasChanged();
+        try
+        {
+            data = await Api.GetDashboardAsync(
+                ScopeCompanyId,
+                selectedYear == 0 ? null : selectedYear,
+                string.IsNullOrEmpty(selectedFrequency) ? null : selectedFrequency,
+                selectedBuId == 0 ? null : selectedBuId,
+                string.IsNullOrWhiteSpace(employeeSearch) ? null : employeeSearch);
+        }
+        catch { data = null; }
+        loading = false;
+        dataVersion++;
+        StateHasChanged();   // needed for the debounced (timer-thread) search path
+    }
+
+    // Company drives the other filters' option lists, so reload options then data.
+    private async Task OnCompanyChanged()
+    {
+        await LoadOptions();          // Year / Policy Type / BU depend on the company
+        await Load();
+    }
+
+    // ---- searchable-dropdown option builders ----
+    private IReadOnlyList<SearchableSelectOption<int>> CompanyOptions()
+    {
+        var list = new List<SearchableSelectOption<int>> { new(0, "All companies") };
+        list.AddRange(allCompanies.Select(c => new SearchableSelectOption<int>(c.CompanyId, $"{c.Code} — {c.Name}", c.Code)));
+        return list;
+    }
+    private IReadOnlyList<SearchableSelectOption<int>> YearOptions()
+    {
+        var list = new List<SearchableSelectOption<int>> { new(0, "All years") };
+        list.AddRange(options.Years.Select(y => new SearchableSelectOption<int>(y, y.ToString())));
+        return list;
+    }
+    private IReadOnlyList<SearchableSelectOption<string>> FrequencyOptions()
+    {
+        var list = new List<SearchableSelectOption<string>> { new("", "All types") };
+        list.AddRange(options.Frequencies.Select(f => new SearchableSelectOption<string>(f, f)));
+        return list;
+    }
+    private IReadOnlyList<SearchableSelectOption<int>> BuOptions()
+    {
+        var list = new List<SearchableSelectOption<int>> { new(0, "All BUs") };
+        list.AddRange(options.BusinessUnits.Select(b => new SearchableSelectOption<int>(b.BusinessUnitId, $"{b.Code} — {b.Name}", b.Code)));
+        return list;
+    }
+
+    // Free-text employee search, debounced so we don't hit the API on every keystroke.
+    private void OnSearchInput(ChangeEventArgs e)
+    {
+        employeeSearch = e.Value?.ToString() ?? "";
+        searchDebounce?.Dispose();
+        searchDebounce = new Timer(_ => _ = InvokeAsync(Load), null, 400, Timeout.Infinite);
+    }
+
+    private async Task ClearFiltersAsync()
+    {
+        selectedYear = 0;
+        selectedFrequency = "";
+        selectedBuId = 0;
+        employeeSearch = "";
+        await Load();
+    }
+
+    public void Dispose() => searchDebounce?.Dispose();
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (data is null || !data.HasData) return;
+        if (renderedVersion == dataVersion) return;
+        renderedVersion = dataVersion;
+        await RenderChartsAsync();
+    }
+
+    private async Task RenderChartsAsync()
+    {
+        if (data is null) return;
+
+        // ---- Payout growth trend (line, one dataset per company) ----
+        var periodLabels = data.Trend.Select(t => t.PeriodCode).Distinct().ToList();
+        var byCompany = data.Trend.GroupBy(t => t.CompanyCode).ToList();
+        var trendDatasets = byCompany.Select((g, i) =>
+        {
+            var map = g.ToDictionary(x => x.PeriodCode, x => x.TotalPayout);
+            return (object)new
+            {
+                label = g.Key,
+                data = periodLabels.Select(p => map.TryGetValue(p, out var val) ? (decimal?)val : null).ToArray(),
+                borderColor = Palette[i % Palette.Length],
+                backgroundColor = Palette[i % Palette.Length] + "22",
+                tension = 0.35,
+                fill = true,
+                pointRadius = 4,
+                spanGaps = true
+            };
+        }).ToArray();
+        await Render("trendChart", new
+        {
+            type = "line",
+            data = new { labels = periodLabels, datasets = trendDatasets },
+            options = new { plugins = new { legend = new { position = "bottom" } }, scales = new { y = new { beginAtZero = true } } }
+        });
+
+        // ---- Incentive composition (doughnut) ----
+        var comp = data.Composition;
+        var compLabels = new[] { "Quantitative", "Qualitative", "Per-pack", "Brand", "Other" };
+        var compData = new[] { comp.Quant, comp.Qual, comp.PerPack, comp.Brand, comp.Other };
+        await Render("compChart", new
+        {
+            type = "doughnut",
+            data = new
+            {
+                labels = compLabels,
+                datasets = new object[] { new { data = compData, backgroundColor = Palette.Take(5).ToArray(), borderWidth = 0 } }
+            },
+            options = new { cutout = "60%", plugins = new { legend = new { position = "bottom" } } }
+        });
+
+        // ---- Company performance (bar, total payout) ----
+        await Render("companyChart", new
+        {
+            type = "bar",
+            data = new
+            {
+                labels = data.Companies.Select(c => c.Code).ToArray(),
+                datasets = new object[] { new { label = "Payout", data = data.Companies.Select(c => c.TotalPayout).ToArray(), backgroundColor = data.Companies.Select((_, i) => Palette[i % Palette.Length]).ToArray(), borderRadius = 6 } }
+            },
+            options = new { plugins = new { legend = new { display = false } }, scales = new { y = new { beginAtZero = true } } }
+        });
+
+        // ---- Target vs achievement (grouped bar) ----
+        if (data.TargetVsAchievement.Count > 0)
+        {
+            await Render("targetChart", new
+            {
+                type = "bar",
+                data = new
+                {
+                    labels = data.TargetVsAchievement.Select(t => t.CompanyCode).ToArray(),
+                    datasets = new object[]
+                    {
+                        new { label = "Target", data = data.TargetVsAchievement.Select(t => t.TotalTarget).ToArray(), backgroundColor = "#94a3b8", borderRadius = 6 },
+                        new { label = "Actual", data = data.TargetVsAchievement.Select(t => t.TotalActual).ToArray(), backgroundColor = "#6366f1", borderRadius = 6 }
+                    }
+                },
+                options = new { plugins = new { legend = new { position = "bottom" } }, scales = new { y = new { beginAtZero = true } } }
+            });
+        }
+
+        // ---- Top earners (horizontal bar) ----
+        await Render("topChart", new
+        {
+            type = "bar",
+            data = new
+            {
+                labels = data.TopEmployees.Select(t => t.EmployeeName).ToArray(),
+                datasets = new object[] { new { label = "Incentive", data = data.TopEmployees.Select(t => t.TotalIncentive).ToArray(), backgroundColor = "#10b981", borderRadius = 6 } }
+            },
+            options = new { indexAxis = "y", plugins = new { legend = new { display = false } }, scales = new { x = new { beginAtZero = true } } }
+        });
+    }
+
+    private async Task Render(string id, object config)
+    {
+        try { await JS.InvokeVoidAsync("incentiveCharts.render", id, config); }
+        catch { /* JS not ready / prerender */ }
+    }
+}

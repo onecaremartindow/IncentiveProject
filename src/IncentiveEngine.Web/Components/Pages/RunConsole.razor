@@ -1,0 +1,277 @@
+@page "/run"
+@rendermode InteractiveServer
+@attribute [Authorize]
+@inject ApiClient Api
+
+<PageTitle>Run console</PageTitle>
+
+<h1>Run Console</h1>
+<p class="text-muted">Select a configured policy; the matching calculation periods (Quarter or Month) appear automatically based on the policy's frequency. Pick the period and execute — the calculation runs entirely in SQL Server (<code>calc.usp_RunPolicy</code>) using the policy's own components, slabs, qualification and disqualification rules.</p>
+
+@if (versions is null)
+{
+    <p><em>Loading…</em></p>
+}
+else
+{
+    <div class="row g-2 align-items-end mb-3">
+        <div class="col-md-5">
+            <label class="form-label">Policy</label>
+            <SearchableSelect TValue="int" Options="PolicyOptions()"
+                              @bind-Value="selectedPvId" @bind-Value:after="OnPolicyChanged"
+                              Placeholder="Search policy by name or code…" />
+        </div>
+        <div class="col-md-4">
+            <label class="form-label">
+                @(SelectedVersion is null ? "Period"
+                    : SelectedVersion.Frequency == "Monthly" ? "Month (calculation period)"
+                    : "Quarter (calculation period)")
+            </label>
+            <SearchableSelect TValue="int" Options="PeriodOptions()"
+                              @bind-Value="selectedPeriodId" Disabled="@(SelectedVersion is null)"
+                              Placeholder="Search period…" />
+            @if (SelectedVersion is not null && !PeriodsForSelection().Any())
+            {
+                <div class="form-text text-warning">
+                    No @ExpectedPeriodType.ToLower() periods are configured for @SelectedVersion.CompanyCode.
+                    Create one in Reference Data before running this @SelectedVersion.Frequency.ToLower() policy.
+                </div>
+            }
+        </div>
+        <div class="col-md-3">
+            <button class="btn btn-primary w-100" disabled="@(!CanRun || running)" @onclick="Run">
+                @(running ? "Running…" : "▶ Run calculation")
+            </button>
+        </div>
+    </div>
+
+    @if (error is not null)
+    {
+        <div class="alert alert-danger py-2">@error</div>
+    }
+
+    @if (run is not null)
+    {
+        var s = run.Summary;
+        <div class="alert alert-success d-flex justify-content-between">
+            <span>Run <strong>#@s.RunId</strong> · @s.CompanyCode · @s.PolicyName · @s.PeriodCode · @s.Status</span>
+            <span><strong>@s.ResultCount</strong> employees · total payout <strong>PKR @s.TotalPayout.ToString("N2")</strong></span>
+        </div>
+
+        <div class="mb-3 d-flex gap-2 align-items-center">
+            <span class="text-muted small">Download report (BH format):</span>
+            <a class="btn btn-sm btn-outline-success" target="_blank" rel="noopener"
+               href="@($"{Api.BaseUrl}/api/runs/{s.RunId}/report.xlsx")">⬇ Excel (.xlsx)</a>
+            <a class="btn btn-sm btn-outline-danger" target="_blank" rel="noopener"
+               href="@($"{Api.BaseUrl}/api/runs/{s.RunId}/report.pdf")">⬇ PDF (.pdf)</a>
+        </div>
+
+        <table class="table table-hover align-middle">
+            <thead class="table-light">
+                <tr>
+                    <th>Employee</th><th>Elig.</th><th class="text-end">Port %</th><th>Tier</th>
+                    <th class="text-end">Quant</th><th class="text-end">Qual</th>
+                    <th class="text-end">Per-pack</th><th class="text-end">Brand</th><th class="text-end">Other</th>
+                    <th class="text-end">Gross</th><th class="text-end">Disq.</th><th class="text-end">SFE</th><th class="text-end">Payroll</th><th class="text-end">Net payable</th><th></th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var r in run.Results)
+                {
+                    <tr>
+                        <td>@r.EmployeeName<br /><small class="text-muted">@r.EmployeeCode</small></td>
+                        <td>@(r.IsEligible ? "✔" : "✘")</td>
+                        <td class="text-end">@r.PortfolioAchievementPct?.ToString("0.0")</td>
+                        <td>@r.FocusedBrandQualifier</td>
+                        <td class="text-end">@N(r.QuantIncentive)</td>
+                        <td class="text-end">@N(r.QualIncentive)</td>
+                        <td class="text-end">@N(r.PerPackIncentive)</td>
+                        <td class="text-end">@N(r.BrandIncentive)</td>
+                        <td class="text-end">@N(r.OtherIncentive)</td>
+                        <td class="text-end">@r.GrossIncentive.ToString("N2")</td>
+                        <td class="text-end text-danger">@(r.DisqualificationAmount > 0 ? "-" + r.DisqualificationAmount.ToString("N2") : "-")</td>
+                        <td class="text-end text-danger">@(r.SfeDeduction > 0 ? "-" + r.SfeDeduction.ToString("N2") : "-")</td>
+                        <td class="text-end text-danger">@(r.PayrollDeduction > 0 ? "-" + r.PayrollDeduction.ToString("N2") : "-")</td>
+                        <td class="text-end"><strong>@r.TotalIncentive.ToString("N2")</strong></td>
+                        <td><button class="btn btn-sm btn-link p-0" @onclick="() => Toggle(r.ResultId)">
+                            @(expanded == r.ResultId ? "hide" : "detail")</button></td>
+                    </tr>
+                    @if (expanded == r.ResultId)
+                    {
+                        <tr><td colspan="15" class="bg-light">
+                            <div class="mb-2">
+                                <span class="me-3">Gross incentive: <strong>@r.GrossIncentive.ToString("N2")</strong></span>
+                                <span class="me-3 text-danger">− Disqualification: @r.DisqualificationAmount.ToString("N2")</span>
+                                <span class="me-3 text-danger">− SFE/coverage: @r.SfeDeduction.ToString("N2")</span>
+                                <span class="me-3 text-danger">− Payroll: @r.PayrollDeduction.ToString("N2")</span>
+                                <span>= Net payable: <strong>@r.TotalIncentive.ToString("N2")</strong></span>
+                            </div>
+                            @if (!string.IsNullOrEmpty(r.IneligibleReason))
+                            {
+                                <div class="text-danger mb-2">Ineligible: @r.IneligibleReason</div>
+                            }
+                            <table class="table table-sm mb-0">
+                                <thead><tr><th>Line</th><th>Item</th><th>Metric</th><th>Slab</th>
+                                    <th class="text-end">Base</th><th class="text-end">Mult</th><th class="text-end">Amount</th><th>Notes</th></tr></thead>
+                                <tbody>
+                                    @foreach (var d in r.Details)
+                                    {
+                                        <tr>
+                                            <td><span class="badge bg-secondary">@d.LineType</span></td>
+                                            <td>@d.Item</td>
+                                            <td>@d.MetricValue?.ToString("0.##")</td>
+                                            <td><small>@d.SlabLabel</small></td>
+                                            <td class="text-end">@N(d.BaseAmount)</td>
+                                            <td class="text-end">@d.MultiplierApplied.ToString("0.####")</td>
+                                            <td class="text-end">@d.LineAmount.ToString("N2")</td>
+                                            <td><small class="text-muted">@d.Notes</small></td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </td></tr>
+                    }
+                }
+            </tbody>
+        </table>
+
+        <details class="mt-3">
+            <summary>Reference data used (snapshot — @refSnapshot.Count items)</summary>
+            <p class="text-muted small mt-2 mb-2">
+                The business units, brand families and products captured for this run, exactly as they were
+                when it executed. This snapshot is frozen — later renames, deactivations or re-mappings of the
+                live reference data never change it, so historical runs stay fully traceable.
+            </p>
+            @if (refSnapshot.Count == 0)
+            {
+                <p class="text-muted small">No reference snapshot recorded for this run.</p>
+            }
+            else
+            {
+                <table class="table table-sm mt-1">
+                    <thead><tr><th>Type</th><th>Code</th><th>Name</th><th>Focused</th><th>New launch</th><th>Active (at run time)</th><th>Source code</th></tr></thead>
+                    <tbody>
+                        @foreach (var x in refSnapshot)
+                        {
+                            <tr>
+                                <td><span class="badge bg-secondary">@x.EntityType</span></td>
+                                <td><code>@x.Code</code></td>
+                                <td>@x.Name</td>
+                                <td>@(x.IsFocused == true ? "★" : "")</td>
+                                <td>@(x.IsNewLaunch == true ? "Yes" : "")</td>
+                                <td>@(x.IsActive == false ? "Inactive" : "Active")</td>
+                                <td><small class="text-muted">@x.SourceCode</small></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        </details>
+
+        <details class="mt-3">
+            <summary>Execution log (@run.Logs.Count entries)</summary>
+            <table class="table table-sm mt-2">
+                <thead><tr><th>Time</th><th>Level</th><th>Step</th><th>Message</th></tr></thead>
+                <tbody>
+                    @foreach (var l in run.Logs)
+                    {
+                        <tr>
+                            <td><small>@l.CreatedAt.ToString("HH:mm:ss.fff")</small></td>
+                            <td><span class="badge @(l.LogLevel == "WARN" ? "bg-warning text-dark" : l.LogLevel == "ERROR" ? "bg-danger" : "bg-secondary")">@l.LogLevel</span></td>
+                            <td><code>@l.StepCode</code></td>
+                            <td><small>@l.Message</small></td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </details>
+    }
+}
+
+@code {
+    private IReadOnlyList<PolicyVersionListItemDto>? versions;
+    private IReadOnlyList<PeriodDto> periods = [];
+    private int selectedPvId;
+    private int selectedPeriodId;
+    private RunResultsDto? run;
+    private IReadOnlyList<RunReferenceSnapshotDto> refSnapshot = [];
+    private bool running;
+    private string? error;
+    private int? expanded;
+
+    private bool CanRun => selectedPvId > 0 && selectedPeriodId > 0;
+
+    private PolicyVersionListItemDto? SelectedVersion
+        => versions?.FirstOrDefault(v => v.PolicyVersionId == selectedPvId);
+
+    // Policy frequency -> the Period.PeriodType it is calculated against.
+    private string ExpectedPeriodType
+        => SelectedVersion?.Frequency == "Monthly" ? "Month" : "Quarter";
+
+    private void OnPolicyChanged() => selectedPeriodId = 0;
+
+    // Options for the searchable Policy dropdown — displayed by Policy NAME first
+    // (then company/code/frequency/version), searchable by name OR code.
+    private IReadOnlyList<SearchableSelectOption<int>> PolicyOptions()
+    {
+        var list = new List<SearchableSelectOption<int>> { new(0, "— select a policy —") };
+        if (versions is not null)
+        {
+            list.AddRange(versions
+                .OrderBy(v => v.PolicyName).ThenBy(v => v.VersionNo)
+                .Select(v => new SearchableSelectOption<int>(
+                    v.PolicyVersionId,
+                    $"{v.PolicyName} — {v.CompanyCode}·{v.PolicyCode} · {v.Frequency} v{v.VersionNo} ({v.Status})",
+                    $"{v.PolicyName} {v.PolicyCode} {v.CompanyCode} {v.Frequency}")));
+        }
+        return list;
+    }
+
+    private IReadOnlyList<SearchableSelectOption<int>> PeriodOptions()
+    {
+        var list = new List<SearchableSelectOption<int>> { new(0, "— select —") };
+        list.AddRange(PeriodsForSelection()
+            .Select(p => new SearchableSelectOption<int>(p.PeriodId, $"{p.Code} — {p.Name}", p.Code)));
+        return list;
+    }
+
+    [CascadingParameter] private Task<AuthenticationState>? AuthState { get; set; }
+    private int? scopeCompanyId;   // null = all (admin)
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (AuthState is not null)
+        {
+            var user = (await AuthState).User;
+            scopeCompanyId = user.IsAdmin() ? null : user.CompanyId();
+        }
+        versions = await Api.GetPolicyVersionsAsync(scopeCompanyId);
+        periods = await Api.GetPeriodsAsync(scopeCompanyId);
+    }
+
+    private IEnumerable<PeriodDto> PeriodsForSelection()
+    {
+        var pv = SelectedVersion;
+        if (pv is null) return [];
+        // Only periods for the policy's company AND whose type matches its frequency
+        // (Quarterly -> Quarter, Monthly -> Month).
+        return periods.Where(p => p.CompanyId == pv.CompanyId && p.PeriodType == ExpectedPeriodType);
+    }
+
+    private async Task Run()
+    {
+        error = null; running = true; expanded = null; refSnapshot = [];
+        try
+        {
+            run = await Api.RunAsync(selectedPvId, selectedPeriodId);
+            if (run is null) error = "Run failed — the API returned no result.";
+            else refSnapshot = await Api.GetRunReferenceSnapshotAsync(run.Summary.RunId);
+        }
+        catch (Exception ex) { error = ex.Message; }
+        finally { running = false; }
+    }
+
+    private void Toggle(int id) => expanded = expanded == id ? null : id;
+
+    private static string N(decimal v) => v == 0 ? "—" : v.ToString("N0");
+}

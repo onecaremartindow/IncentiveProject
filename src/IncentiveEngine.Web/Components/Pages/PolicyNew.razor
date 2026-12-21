@@ -1,0 +1,522 @@
+@page "/policies/new"
+@rendermode InteractiveServer
+@attribute [Authorize]
+@using IncentiveEngine.Domain
+@inject ApiClient Api
+@inject NavigationManager Nav
+
+<PageTitle>New policy</PageTitle>
+
+<nav class="mb-2"><a href="/policies">← Policies</a></nav>
+<h1 class="mb-1">Create a new policy</h1>
+<p class="text-muted">
+    Set up an incentive policy yourself — no technical help needed. Hover any
+    <span class="fh-inline">i</span> for a plain-language explanation and an example.
+    A new policy starts as a <span class="badge badge-draft">Draft</span> you can freely edit;
+    nobody is paid from it until you approve and activate it.
+</p>
+
+<div class="alert alert-info d-flex gap-2 align-items-start">
+    <span style="font-size:1.3rem;line-height:1">💡</span>
+    <div>
+        <strong>Want a running policy in two minutes?</strong>
+        Instead of building from scratch, open a similar existing policy and choose
+        <em>“Save as new version”</em> — it copies all the slabs and rules so you only tweak the numbers.
+        Build from scratch here when you need a brand-new policy of your own.
+    </div>
+</div>
+
+@if (types is null || companies is null)
+{
+    <p><em>Loading…</em></p>
+}
+else
+{
+    <div class="row g-4">
+        <div class="col-lg-7">
+            <div class="card shadow-sm">
+                <div class="card-body">
+
+                    @* ---------- Optional: copy from an existing policy ---------- *@
+                    <div class="setup-step">
+                        <div class="setup-step-head">
+                            <span class="step-num">★</span> Start from an existing policy? <span class="text-muted">(optional)</span>
+                            <FieldHelp Title="Copy an existing policy"
+                                       Text="Copies all components, slab tables, calculation logic and business rules from the chosen policy into this new one as an editable baseline. You then just reassign the Products and Brand Families (and tweak amounts) for the new policy — the structure and rules come across for you." />
+                        </div>
+                        <SearchableSelect TValue="int" Options="SourceOptions()"
+                                          @bind-Value="sourcePolicyVersionId" @bind-Value:after="OnSourceChanged"
+                                          Disabled="@(sources is null || sources.Count == 0)"
+                                          Placeholder="Search a policy to copy…" />
+                        @if (SelectedSource is not null)
+                        {
+                            <div class="form-text">
+                                Its components &amp; rules will be copied into your new Draft. Type and frequency were set to match
+                                <b>@SelectedSource.PolicyType</b> / <b>@SelectedSource.Frequency</b> — change them if needed.
+                                After creating, open the policy to point each component at the right <b>Products</b> and <b>Brand Families</b>.
+                            </div>
+                        }
+                    </div>
+
+                    @* ---------- Step 1: company ---------- *@
+                    <div class="setup-step">
+                        <div class="setup-step-head"><span class="step-num">1</span> Which company is this policy for?</div>
+                        @if (isAdmin)
+                        {
+                            <label class="form-label">Company
+                                <FieldHelp Text="The business the policy belongs to. Each company's policies, data and payouts are kept separate."
+                                           Example="MDL (Martin Dow Ltd) or MDM (BU D&amp;C)." />
+                            </label>
+                            <SearchableSelect TValue="int" Options="CompanyOptions()"
+                                              @bind-Value="companyId" @bind-Value:after="OnCompanyChanged"
+                                              Placeholder="Search a company…" />
+                        }
+                        else
+                        {
+                            <div class="locked-field">
+                                <span class="badge bg-secondary">@lockedCompanyCode</span>
+                                <span class="text-muted small ms-2">Your policies are created for your own company.</span>
+                            </div>
+                        }
+                    </div>
+
+                    @* ---------- Step 2: policy type ---------- *@
+                    <div class="setup-step">
+                        <div class="setup-step-head">
+                            <span class="step-num">2</span> What kind of incentive is it?
+                            <FieldHelp Title="Policy type"
+                                       Text="This decides which calculation engine scores the policy. Pick the one whose description matches how people earn." />
+                        </div>
+                        <div class="type-grid">
+                            @foreach (var t in types)
+                            {
+                                <label class="type-card @(policyType == t.Code ? "selected" : "")">
+                                    <input type="radio" name="ptype" value="@t.Code"
+                                           checked="@(policyType == t.Code)"
+                                           @onchange="() => SelectType(t)" />
+                                    <div class="type-card-title">@t.DisplayName</div>
+                                    <div class="type-card-sum">@t.Summary</div>
+                                    <div class="type-card-ex"><b>Example:</b> @t.Example</div>
+                                    <div class="type-card-tags">
+                                        @foreach (var comp in t.TypicalComponents)
+                                        {
+                                            <span class="chip">@comp</span>
+                                        }
+                                    </div>
+                                </label>
+                            }
+                        </div>
+                    </div>
+
+                    @* ---------- Step 3: identity ---------- *@
+                    <div class="setup-step">
+                        <div class="setup-step-head"><span class="step-num">3</span> Name and identify the policy</div>
+
+                        <div class="mb-2">
+                            <label class="form-label">Business unit <span class="text-muted">(optional)</span>
+                                <FieldHelp Text="The division or team the policy applies to. Leave blank if it covers the whole company. Its code (from Reference Data → Business units) becomes the second part of the auto-generated name and code."
+                                           Example="BH → MDL-BH-2026-Q1-OB." />
+                            </label>
+                            <SearchableSelect TValue="int" Options="BuOptions()"
+                                              @bind-Value="businessUnitId" @bind-Value:after="Regenerate"
+                                              Disabled="@(businessUnits.Count == 0)"
+                                              Placeholder="Search a business unit…" />
+                        </div>
+
+                        <div class="alert alert-light border small d-flex gap-2 align-items-start mb-3">
+                            <span style="font-size:1.1rem;line-height:1">✨</span>
+                            <div>
+                                The <b>Policy name</b> and <b>Policy code</b> (identical) are generated automatically from your
+                                Company, Business unit code, Year, Frequency, Quarter/Month and Observation choices, and
+                                update as you change them. The effective dates are set automatically from the year and period too.
+                            </div>
+                        </div>
+
+                        <label class="form-label">Generated policy name &amp; code
+                            <FieldHelp Text="Built from Company-BU-Year-Period-Observation (e.g. MDL-BH-2026-Q1-OB). The policy name and code are kept identical and can't be edited by hand — change the selections to change them."
+                                       Example="&quot;MDL-BH-2026-Q1-OB&quot;" />
+                        </label>
+                        <div class="generated-code">
+                            @if (string.IsNullOrWhiteSpace(code))
+                            {
+                                <span class="text-muted">Choose a company@(isAdmin ? "" : "") and the options below to generate…</span>
+                            }
+                            else
+                            {
+                                <code>@(code)</code>
+                            }
+                        </div>
+                    </div>
+
+                    @* ---------- Step 4: when it applies ---------- *@
+                    <div class="setup-step">
+                        <div class="setup-step-head"><span class="step-num">4</span> When does it apply?</div>
+                        <div class="row g-3">
+                            <div class="col-sm-3">
+                                <label class="form-label">Frequency
+                                    <FieldHelp Text="How often the policy pays out and is calculated. This also decides whether you pick a quarter or a month below." Example="Quarterly for a per-quarter bonus; Monthly for a per-month payout." />
+                                </label>
+                                <SearchableSelect TValue="string" Options="FrequencyOptions"
+                                                  @bind-Value="frequency" @bind-Value:after="Regenerate"
+                                                  Placeholder="Frequency…" />
+                            </div>
+                            <div class="col-sm-3">
+                                <label class="form-label">Year
+                                    <FieldHelp Text="The year this policy covers. Used in the generated name and code." Example="2026" />
+                                </label>
+                                <SearchableSelect TValue="int" Options="YearOptions()"
+                                                  @bind-Value="year" @bind-Value:after="Regenerate"
+                                                  Placeholder="Year…" />
+                            </div>
+                            @if (frequency == "Monthly")
+                            {
+                                <div class="col-sm-3">
+                                    <label class="form-label">From Month
+                                        <FieldHelp Text="The first month this monthly policy covers. The effective period starts on the 1st of this month." Example="January → from 01-Jan" />
+                                    </label>
+                                    <SearchableSelect TValue="int" Options="MonthOptions()"
+                                                      @bind-Value="fromMonth" @bind-Value:after="Regenerate"
+                                                      Placeholder="From month…" />
+                                </div>
+                                <div class="col-sm-3">
+                                    <label class="form-label">To Month
+                                        <FieldHelp Text="The last month this monthly policy covers. The effective period ends on the last day of this month. Cannot be earlier than the From Month." Example="March → to 31-Mar" />
+                                    </label>
+                                    <SearchableSelect TValue="int" Options="MonthOptions()"
+                                                      @bind-Value="toMonth" @bind-Value:after="Regenerate"
+                                                      Placeholder="To month…" />
+                                </div>
+                            }
+                            else
+                            {
+                                <div class="col-sm-3">
+                                    <label class="form-label">Quarter
+                                        <FieldHelp Text="Which quarter this quarterly policy is for." Example="Q1 (Jan–Mar)" />
+                                    </label>
+                                    <SearchableSelect TValue="string" Options="QuarterOptions"
+                                                      @bind-Value="quarter" @bind-Value:after="Regenerate"
+                                                      Placeholder="Quarter…" />
+                                </div>
+                            }
+                            @if (frequency != "Monthly")
+                            {
+                                <div class="col-sm-3">
+                                    <label class="form-label">Observation
+                                        <FieldHelp Title="Observation month"
+                                                   Text="Whether the reward requires the employee to also hold performance in the month after the period (the &quot;observation month&quot;). Choosing With Observation automatically switches ON Require Observation Month on the quantitative components; Without Observation switches it OFF. Monthly policies do not use an observation month." />
+                                    </label>
+                                    <SearchableSelect TValue="string" Options="ObservationOptions"
+                                                      @bind-Value="observation" @bind-Value:after="Regenerate"
+                                                      Placeholder="Observation…" />
+                                </div>
+                            }
+                        </div>
+                        <div class="form-text mt-2">
+                            <b>Effective period</b> (set automatically from the year and @(frequency == "Monthly" ? "month range" : "quarter")):
+                            @if (effectiveFrom is { } ef)
+                            {
+                                <span>@ef.ToString("dd MMM yyyy") – @(effectiveTo?.ToString("dd MMM yyyy") ?? "open-ended")</span>
+                            }
+                            else { <span>—</span> }
+                        </div>
+                        @if (monthRangeError is not null)
+                        {
+                            <div class="alert alert-warning py-2 mt-2 mb-0 small">@monthRangeError</div>
+                        }
+                    </div>
+
+                    @* ---------- Step 5: notes ---------- *@
+                    <div class="setup-step">
+                        <div class="setup-step-head"><span class="step-num">5</span> Notes <span class="text-muted">(optional)</span></div>
+                        <textarea class="form-control" rows="2" maxlength="500" @bind="notes"
+                                  placeholder="Anything reviewers should know — the source document, approvals pending, assumptions…"></textarea>
+                    </div>
+
+                    @if (error is not null)
+                    {
+                        <div class="alert alert-danger py-2">@error</div>
+                    }
+
+                    <div class="d-flex gap-2 mt-3">
+                        <button class="btn btn-primary" @onclick="Create" disabled="@saving">
+                            @if (saving) { <span class="spinner-border spinner-border-sm me-1"></span> }
+                            Create draft policy
+                        </button>
+                        <a class="btn btn-outline-secondary" href="/policies">Cancel</a>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        @* ---------- live summary / guidance ---------- *@
+        <div class="col-lg-5">
+            <div class="card shadow-sm sticky-help">
+                <div class="card-header fw-semibold">Summary</div>
+                <div class="card-body">
+                    <dl class="summary-dl">
+                        <dt>Company</dt><dd>@(SelectedCompanyLabel ?? "—")</dd>
+                        <dt>Copy from</dt><dd>@(SelectedSource is { } src ? $"{src.PolicyName} v{src.VersionNo}" : "Build from scratch")</dd>
+                        <dt>Type</dt><dd>@(SelectedType?.DisplayName ?? "—")</dd>
+                        <dt>Name</dt><dd>@(string.IsNullOrWhiteSpace(name) ? "—" : name)</dd>
+                        <dt>Code</dt><dd>@(string.IsNullOrWhiteSpace(code) ? "—" : code)</dd>
+                        <dt>Business unit</dt><dd>@(SelectedBuLabel ?? "Whole company")</dd>
+                        <dt>Frequency</dt><dd>@frequency</dd>
+                        <dt>Period</dt><dd>@(frequency == "Monthly" ? MonthRangeLabel() : quarter) @year</dd>
+                        @if (frequency != "Monthly")
+                        {
+                            <dt>Observation</dt><dd>@(observation == "With" ? "With Observation" : "Without Observation")</dd>
+                        }
+                        <dt>Effective</dt>
+                        <dd>@(effectiveFrom?.ToString("dd MMM yyyy") ?? "—")@(effectiveTo is null ? "" : " – " + effectiveTo.Value.ToString("dd MMM yyyy"))</dd>
+                    </dl>
+                    <hr />
+                    <div class="small text-muted">
+                        <strong>What happens next</strong>
+                        <ol class="mb-0 ps-3 mt-1">
+                            <li>The policy is saved as <b>Draft v1</b>.</li>
+                            <li>You'll open it to add slabs &amp; rules (or copy them from a template).</li>
+                            <li><b>Approve</b> it, then <b>Activate</b> — only then is it used to pay.</li>
+                        </ol>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private IReadOnlyList<PolicyTypeInfoDto>? types;
+    private IReadOnlyList<CompanyDto>? companies;
+    private IReadOnlyList<BusinessUnitDto> businessUnits = [];
+    private IReadOnlyList<PolicyVersionListItemDto>? sources;
+    private int sourcePolicyVersionId;
+
+    // form state
+    private int companyId;
+    private string? lockedCompanyCode;
+    private string policyType = "";
+    private string name = "";
+    private string code = "";
+    private int businessUnitId;
+    private string frequency = "Quarterly";
+    private int year = DateTime.Today.Year;
+    private string quarter = "Q1";
+    private int fromMonth = DateTime.Today.Month;
+    private int toMonth = DateTime.Today.Month;
+    private string? monthRangeError;       // set when To Month < From Month
+    private string observation = "With";   // "With" | "Without"
+    private DateOnly? effectiveFrom = DateOnly.FromDateTime(DateTime.Today);
+    private DateOnly? effectiveTo;
+    private string? notes;
+
+    private bool saving;
+    private string? error;
+
+    private bool isAdmin;
+    private int? userCompanyId;
+
+    [CascadingParameter] private Task<AuthenticationState>? AuthState { get; set; }
+
+    private PolicyTypeInfoDto? SelectedType => types?.FirstOrDefault(t => t.Code == policyType);
+    private PolicyVersionListItemDto? SelectedSource => sources?.FirstOrDefault(s => s.PolicyVersionId == sourcePolicyVersionId);
+    private string? SelectedCompanyLabel => companies?.FirstOrDefault(c => c.CompanyId == companyId) is { } c ? $"{c.Name} ({c.Code})" : null;
+    private string? SelectedBuLabel => businessUnits.FirstOrDefault(b => b.BusinessUnitId == businessUnitId) is { } b ? $"{b.Name} ({b.Code})" : null;
+
+    // ---- searchable-dropdown option builders ----
+    private IReadOnlyList<SearchableSelectOption<int>> SourceOptions()
+    {
+        var list = new List<SearchableSelectOption<int>> { new(0, "— Build from scratch —") };
+        if (sources is not null)
+            list.AddRange(sources.Select(s => new SearchableSelectOption<int>(
+                s.PolicyVersionId,
+                $"{s.PolicyName} — {s.CompanyCode} · v{s.VersionNo} ({s.Status}), {s.PolicyType}",
+                $"{s.PolicyName} {s.PolicyCode} {s.CompanyCode} {s.PolicyType}")));
+        return list;
+    }
+    private IReadOnlyList<SearchableSelectOption<int>> CompanyOptions()
+    {
+        var list = new List<SearchableSelectOption<int>> { new(0, "Choose a company…") };
+        if (companies is not null)
+            list.AddRange(companies.Select(c => new SearchableSelectOption<int>(c.CompanyId, $"{c.Name} ({c.Code})", c.Code)));
+        return list;
+    }
+    private IReadOnlyList<SearchableSelectOption<int>> BuOptions()
+    {
+        var list = new List<SearchableSelectOption<int>> { new(0, "— None / whole company —") };
+        list.AddRange(businessUnits.Select(b => new SearchableSelectOption<int>(b.BusinessUnitId, $"{b.Name} ({b.Code})", b.Code)));
+        return list;
+    }
+    private IReadOnlyList<SearchableSelectOption<int>> YearOptions()
+        => Enumerable.Range(DateTime.Today.Year - 1, 5).Select(y => new SearchableSelectOption<int>(y, y.ToString())).ToList();
+    private IReadOnlyList<SearchableSelectOption<int>> MonthOptions()
+        => Enumerable.Range(1, 12).Select(m => new SearchableSelectOption<int>(m,
+               System.Globalization.CultureInfo.InvariantCulture.DateTimeFormat.GetMonthName(m))).ToList();
+    private static readonly IReadOnlyList<SearchableSelectOption<string>> FrequencyOptions =
+        [new("Quarterly", "Quarterly"), new("Monthly", "Monthly")];
+    private static readonly IReadOnlyList<SearchableSelectOption<string>> QuarterOptions =
+        [new("Q1", "Q1 (Jan–Mar)"), new("Q2", "Q2 (Apr–Jun)"), new("Q3", "Q3 (Jul–Sep)"), new("Q4", "Q4 (Oct–Dec)")];
+    private static readonly IReadOnlyList<SearchableSelectOption<string>> ObservationOptions =
+        [new("With", "With Observation"), new("Without", "Without Observation")];
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (AuthState is not null)
+        {
+            var user = (await AuthState).User;
+            isAdmin = user.IsAdmin();
+            userCompanyId = user.CompanyId();
+        }
+
+        types = await Api.GetPolicyTypesAsync();
+        companies = await Api.GetCompaniesAsync();
+        // Admins can copy from any company's policies; company users only from their own.
+        sources = await Api.GetPolicyVersionsAsync(isAdmin ? null : userCompanyId);
+
+        if (!isAdmin && userCompanyId is int cid)
+        {
+            companyId = cid;
+            lockedCompanyCode = companies.FirstOrDefault(c => c.CompanyId == cid)?.Code ?? "";
+            await OnCompanyChanged();
+        }
+
+        Regenerate();   // seed the effective period (and code, once a company is set)
+    }
+
+    private async Task OnCompanyChanged()
+    {
+        businessUnitId = 0;
+        businessUnits = companyId > 0 ? await Api.GetBusinessUnitsAsync(companyId) : [];
+        Regenerate();
+    }
+
+    private void SelectType(PolicyTypeInfoDto t)
+    {
+        policyType = t.Code;
+        frequency = t.DefaultFrequency;   // sensible default; still editable
+        Regenerate();
+    }
+
+    // When a template is chosen, match the engine type & frequency to it so the copied
+    // components calculate correctly. Both stay editable.
+    private void OnSourceChanged()
+    {
+        if (SelectedSource is { } s)
+        {
+            if (types?.Any(t => t.Code == s.PolicyType) == true) policyType = s.PolicyType;
+            frequency = s.Frequency;
+        }
+        Regenerate();
+    }
+
+    // Build the Policy Name and Code (identical) from the current selections, e.g. MDL-BH-2026-Q1-OB,
+    // and set the effective dates from the chosen year + period. Called whenever a relevant choice changes.
+    private void Regenerate()
+    {
+        // Validate the month range first (only meaningful for Monthly).
+        monthRangeError = (frequency == "Monthly" && toMonth < fromMonth)
+            ? "The To Month cannot be earlier than the From Month. Please pick a To Month on or after the From Month."
+            : null;
+
+        // Effective dates are derived from the year + quarter/month range (the date fields are hidden).
+        (effectiveFrom, effectiveTo) = ComputeEffectivePeriod();
+
+        var companyCode = companies?.FirstOrDefault(c => c.CompanyId == companyId)?.Code;
+        if (string.IsNullOrWhiteSpace(companyCode)) { code = name = ""; return; }
+
+        // Use the selected Business Unit's code as the second segment (retrieved from BU Setup).
+        var buToken = businessUnits.FirstOrDefault(b => b.BusinessUnitId == businessUnitId)?.Code;
+
+        var periodToken = frequency == "Monthly"
+            ? MonthRangeToken()   // JAN, or JAN-JUN for a range
+            : quarter;            // Q1
+
+        var parts = new List<string> { Sanitize(companyCode) };
+        if (!string.IsNullOrWhiteSpace(buToken)) parts.Add(Sanitize(buToken));
+        parts.Add(year.ToString());
+        parts.Add(periodToken);
+        // Monthly policies carry no observation month, so the OB/NOB indicator is omitted.
+        // Example: MDL-AG-2026-JAN-JUN. Quarterly keeps it, e.g. MDL-BH-2026-Q1-OB.
+        if (frequency != "Monthly")
+            parts.Add(observation == "With" ? "OB" : "NOB");
+
+        code = string.Join("-", parts);
+        name = code;   // the policy name and code are identical, per requirement
+    }
+
+    // The effective window implied by the chosen year and quarter/month range.
+    private (DateOnly From, DateOnly? To) ComputeEffectivePeriod()
+    {
+        if (frequency == "Monthly")
+        {
+            // From the 1st of the From Month to the last day of the To Month.
+            // If the range is invalid (To < From) fall back to a single month so the
+            // displayed dates stay coherent; monthRangeError blocks creation meanwhile.
+            var endMonth = toMonth >= fromMonth ? toMonth : fromMonth;
+            return (new DateOnly(year, fromMonth, 1),
+                    new DateOnly(year, endMonth, DateTime.DaysInMonth(year, endMonth)));
+        }
+        var q = quarter switch { "Q2" => 2, "Q3" => 3, "Q4" => 4, _ => 1 };
+        var startMonth = (q - 1) * 3 + 1;
+        var endMonth2 = startMonth + 2;
+        return (new DateOnly(year, startMonth, 1), new DateOnly(year, endMonth2, DateTime.DaysInMonth(year, endMonth2)));
+    }
+
+    // Abbreviated token for the month range used in the policy code: "JAN" for a single
+    // month, "JAN-MAR" for a span. Uses the clamped end when the range is invalid.
+    private string MonthRangeToken()
+    {
+        var df = System.Globalization.CultureInfo.InvariantCulture.DateTimeFormat;
+        var endMonth = toMonth >= fromMonth ? toMonth : fromMonth;
+        var fromTok = df.GetAbbreviatedMonthName(fromMonth).ToUpperInvariant();
+        if (endMonth == fromMonth) return fromTok;
+        return $"{fromTok}-{df.GetAbbreviatedMonthName(endMonth).ToUpperInvariant()}";
+    }
+
+    // Full-name label for the Summary panel, e.g. "January" or "January – March".
+    private string MonthRangeLabel()
+    {
+        var df = System.Globalization.CultureInfo.InvariantCulture.DateTimeFormat;
+        var endMonth = toMonth >= fromMonth ? toMonth : fromMonth;
+        return endMonth == fromMonth
+            ? df.GetMonthName(fromMonth)
+            : $"{df.GetMonthName(fromMonth)} – {df.GetMonthName(endMonth)}";
+    }
+
+    // Uppercase, keep only letters, digits and dashes (valid policy-code characters).
+    private static string Sanitize(string s) =>
+        new string(s.Trim().ToUpperInvariant().Where(ch => char.IsLetterOrDigit(ch) || ch == '-').ToArray());
+
+    private async Task Create()
+    {
+        error = null;
+
+        if (companyId <= 0) { error = "Please choose a company."; return; }
+        if (string.IsNullOrWhiteSpace(policyType)) { error = "Please choose a policy type (step 2)."; return; }
+        Regenerate();   // ensure the generated name/code reflect the final selections
+        if (monthRangeError is not null) { error = monthRangeError; return; }
+        if (string.IsNullOrWhiteSpace(code)) { error = "Couldn't generate a policy code — please check your selections."; return; }
+        if (effectiveFrom is null) { error = "Couldn't determine the effective period — please check the year and quarter/month."; return; }
+
+        // Company users may only create for their own company.
+        if (!isAdmin && userCompanyId is int cid && companyId != cid) { error = "You can only create policies for your own company."; return; }
+
+        saving = true;
+        try
+        {
+            var req = new CreatePolicyRequest(
+                companyId, businessUnitId > 0 ? businessUnitId : null,
+                code.Trim(), name.Trim(), policyType, frequency,
+                effectiveFrom.Value, effectiveTo, notes,
+                sourcePolicyVersionId > 0 ? sourcePolicyVersionId : null,
+                // Monthly policies have no observation month.
+                frequency != "Monthly" && observation == "With");
+            var result = await Api.CreatePolicyAsync(req);
+            if (result.Success && result.Id is int pvId)
+                Nav.NavigateTo($"/policies/{pvId}");
+            else
+                error = result.Message;
+        }
+        catch (Exception ex) { error = ex.Message; }
+        finally { saving = false; }
+    }
+}

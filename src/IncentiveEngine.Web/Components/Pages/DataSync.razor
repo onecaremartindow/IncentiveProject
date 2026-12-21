@@ -1,0 +1,237 @@
+@page "/data-sync"
+@rendermode InteractiveServer
+@attribute [Authorize]
+@inject ApiClient Api
+
+<PageTitle>Data sync</PageTitle>
+
+<h1>Oracle Data Sync</h1>
+<p class="text-muted">
+    Synchronizes data from multiple Oracle tables and views into SQL Server. A nightly scheduler
+    syncs every source automatically; you can also sync an individual source or all of them on demand
+    and monitor every run below.
+</p>
+
+@if (!isAdmin)
+{
+    <div class="alert alert-warning">Data synchronization is available to administrators only.</div>
+}
+else
+{
+    <div class="card mb-4">
+        <div class="card-body">
+            <h5 class="card-title">Target period <span class="text-muted fw-normal fs-6">(applies to Monthly / Yearly sources)</span></h5>
+            <p class="card-text text-muted small">
+                Leave on <em>“use configured default”</em> to sync the default period (previous month).
+                Re-running is safe — affected rows are replaced, never duplicated. Full-snapshot sources ignore the period.
+            </p>
+            <div class="row g-2 align-items-end">
+                <div class="col-md-3">
+                    <label class="form-label">Year</label>
+                    <SearchableSelect TValue="int" Options="YearOptions()" @bind-Value="year" Placeholder="Search year…" />
+                </div>
+                <div class="col-md-3">
+                    <label class="form-label">Month</label>
+                    <SearchableSelect TValue="int" Options="MonthOptions()" @bind-Value="month" Placeholder="Search month…" />
+                </div>
+                <div class="col-md-3">
+                    <button class="btn btn-primary w-100" disabled="@busy" @onclick="SyncAll">
+                        @(busy ? "Working…" : "⟳ Sync all sources")
+                    </button>
+                </div>
+                <div class="col-md-3">
+                    <button class="btn btn-outline-secondary w-100" disabled="@busy" @onclick="LoadLogs">Refresh log</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <h5>Configured sources</h5>
+    @if (sources is null)
+    {
+        <p><em>Loading…</em></p>
+    }
+    else
+    {
+        <table class="table table-hover align-middle">
+            <thead class="table-light">
+                <tr>
+                    <th>Source</th><th>Oracle object</th><th>→ SQL Server table</th><th>Mode</th><th>Active</th><th></th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var s in sources)
+                {
+                    <tr>
+                        <td><strong>@s.DisplayName</strong><br /><small class="text-muted">@s.Key</small></td>
+                        <td><code>@s.SourceObject</code></td>
+                        <td><code>@s.TargetTable</code></td>
+                        <td><span class="badge bg-info text-dark">@s.SyncMode</span></td>
+                        <td>@(s.Enabled ? "✔" : "—")</td>
+                        <td class="text-end">
+                            <button class="btn btn-sm btn-outline-primary" disabled="@busy"
+                                    @onclick="() => SyncOne(s.Key)">
+                                @(runningKey == s.Key ? "Syncing…" : "Sync")
+                            </button>
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+
+    @if (banner is not null)
+    {
+        <div class="alert @(bannerOk ? "alert-success" : "alert-danger")">@((MarkupString)banner)</div>
+    }
+
+    <h5 class="mt-4">Synchronization log</h5>
+    @if (logs is null)
+    {
+        <p><em>Loading…</em></p>
+    }
+    else if (logs.Count == 0)
+    {
+        <p class="text-muted">No synchronization runs recorded yet.</p>
+    }
+    else
+    {
+        <table class="table table-hover align-middle">
+            <thead class="table-light">
+                <tr>
+                    <th>#</th><th>Source</th><th>Period</th><th>Trigger</th><th>Status</th>
+                    <th class="text-end">Read</th><th class="text-end">Replaced</th><th class="text-end">Inserted</th>
+                    <th>Started</th><th class="text-end">Duration</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var l in logs)
+                {
+                    <tr>
+                        <td>@l.SyncLogId</td>
+                        <td>@l.SourceKey</td>
+                        <td>@Period(l.Year, l.Month)</td>
+                        <td><span class="badge bg-secondary">@l.TriggerType</span></td>
+                        <td><span class="badge @StatusCss(l.Status)">@l.Status</span></td>
+                        <td class="text-end">@l.RowsRead.ToString("N0")</td>
+                        <td class="text-end">@l.RowsDeleted.ToString("N0")</td>
+                        <td class="text-end">@l.RowsInserted.ToString("N0")</td>
+                        <td><small>@l.StartedAt.ToString("yyyy-MM-dd HH:mm:ss")</small></td>
+                        <td class="text-end"><small>@(l.DurationMs is long ms ? $"{ms} ms" : "—")</small></td>
+                    </tr>
+                    @if (!string.IsNullOrEmpty(l.ErrorMessage))
+                    {
+                        <tr class="table-danger">
+                            <td></td><td colspan="9"><small><strong>Error:</strong> @l.ErrorMessage</small></td>
+                        </tr>
+                    }
+                }
+            </tbody>
+        </table>
+    }
+}
+
+@code {
+    private bool isAdmin;
+    private int year;   // 0 = use configured default
+    private int month;  // 0 = use configured default
+    private bool busy;
+    private string? runningKey;
+    private string? banner;
+    private bool bannerOk;
+    private IReadOnlyList<OracleSyncSourceDto>? sources;
+    private IReadOnlyList<OracleSyncLogDto>? logs;
+
+    private static readonly string[] MonthNames =
+        ["", "January", "February", "March", "April", "May", "June",
+         "July", "August", "September", "October", "November", "December"];
+
+    [CascadingParameter] private Task<AuthenticationState>? AuthState { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (AuthState is not null)
+            isAdmin = (await AuthState).User.IsAdmin();
+        if (isAdmin)
+        {
+            sources = await Api.GetSyncSourcesAsync();
+            await LoadLogs();
+        }
+    }
+
+    private IReadOnlyList<SearchableSelectOption<int>> YearOptions()
+    {
+        var list = new List<SearchableSelectOption<int>> { new(0, "— use configured default —") };
+        var current = DateTime.Today.Year;
+        for (var y = current + 1; y >= current - 3; y--)
+            list.Add(new SearchableSelectOption<int>(y, y.ToString()));
+        return list;
+    }
+
+    private IReadOnlyList<SearchableSelectOption<int>> MonthOptions()
+    {
+        var list = new List<SearchableSelectOption<int>> { new(0, "— use configured default —") };
+        for (var m = 1; m <= 12; m++)
+            list.Add(new SearchableSelectOption<int>(m, $"{m:D2} — {MonthNames[m]}", MonthNames[m]));
+        return list;
+    }
+
+    private (int? y, int? m) Period()
+    {
+        int? y = year > 0 ? year : null;
+        int? m = month > 0 ? month : null;
+        return (y, m);
+    }
+
+    private async Task SyncOne(string key)
+    {
+        banner = null; busy = true; runningKey = key;
+        try
+        {
+            var (y, m) = Period();
+            var r = await Api.TriggerSyncSourceAsync(key, y, m);
+            if (r is null) { banner = "No result returned — check that the API is running."; bannerOk = false; }
+            else
+            {
+                bannerOk = r.Success;
+                banner = r.Success
+                    ? $"✔ <strong>{key}</strong> synced — read {r.RowsRead:N0}, replaced {r.RowsDeleted:N0}, inserted {r.RowsInserted:N0} in {r.DurationMs} ms."
+                    : $"✘ <strong>{key}</strong> failed: {r.ErrorMessage}";
+            }
+            await LoadLogs();
+        }
+        catch (Exception ex) { banner = ex.Message; bannerOk = false; }
+        finally { busy = false; runningKey = null; }
+    }
+
+    private async Task SyncAll()
+    {
+        banner = null; busy = true; runningKey = null;
+        try
+        {
+            var (y, m) = Period();
+            var results = await Api.TriggerSyncAllAsync(y, m);
+            var ok = results.Count(r => r.Success);
+            bannerOk = results.Count > 0 && ok == results.Count;
+            var totalIns = results.Sum(r => r.RowsInserted);
+            banner = $"{(bannerOk ? "✔" : "⚠")} Sync all: <strong>{ok}/{results.Count}</strong> sources succeeded, {totalIns:N0} rows inserted."
+                   + (ok < results.Count ? " See the log below for failures." : "");
+            await LoadLogs();
+        }
+        catch (Exception ex) { banner = ex.Message; bannerOk = false; }
+        finally { busy = false; }
+    }
+
+    private async Task LoadLogs() => logs = await Api.GetOracleSyncLogsAsync(100);
+
+    private static string Period(int? y, int? m) =>
+        y is null ? "— (full)" : m is null ? y.ToString()! : $"{y}-{m:D2}";
+
+    private static string StatusCss(string status) => status switch
+    {
+        "Success" => "bg-success",
+        "Failed" => "bg-danger",
+        "Running" => "bg-warning text-dark",
+        _ => "bg-secondary"
+    };
+}

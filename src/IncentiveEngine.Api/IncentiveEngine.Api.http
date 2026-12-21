@@ -1,0 +1,6 @@
+@IncentiveEngine.Api_HostAddress = http://localhost:5175
+
+GET {{IncentiveEngine.Api_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###

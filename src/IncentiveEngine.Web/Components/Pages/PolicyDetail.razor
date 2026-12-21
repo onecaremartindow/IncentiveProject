@@ -1,0 +1,1050 @@
+@page "/policies/{Id:int}"
+@rendermode InteractiveServer
+@attribute [Authorize]
+@using IncentiveEngine.Domain
+@inject ApiClient Api
+@inject NavigationManager Nav
+
+<PageTitle>Policy detail</PageTitle>
+
+@if (denied)
+{
+    <nav class="mb-2"><a href="/policies">← Policies</a></nav>
+    <div class="alert alert-danger">You don't have access to this company's policies.</div>
+}
+else if (detail is null)
+{
+    <p><em>Loading…</em></p>
+}
+else
+{
+    var h = detail.Header;
+    <nav class="mb-2"><a href="/policies">← Policies</a></nav>
+    <h1 class="mb-0">@h.PolicyName</h1>
+    <p class="text-muted">
+        <span class="badge bg-secondary">@h.CompanyCode</span>
+        <code>@h.PolicyType</code> · @h.Frequency · v@(h.VersionNo) ·
+        <span class="badge @StatusClass(h.Status)">@h.Status</span>
+        @if (h.ApprovedBy is not null) { <span>· approved by @h.ApprovedBy</span> }
+    </p>
+
+    @if (status is not null)
+    {
+        <div class="alert @(statusOk ? "alert-success" : "alert-danger") py-2 d-flex justify-content-between">
+            <span>@status</span>
+            <button type="button" class="btn-close" @onclick="() => status = null"></button>
+        </div>
+    }
+
+    @* =================== LIFECYCLE + VERSION MANAGEMENT =================== *@
+    <div class="card shadow-sm mb-4 lifecycle-card">
+        <div class="card-header d-flex justify-content-between align-items-center">
+            <span class="fw-semibold">Version management</span>
+            <span class="badge @StatusClass(h.Status)">@h.Status</span>
+        </div>
+        <div class="card-body">
+            <p class="text-muted small mb-3">@StatusExplain(h.Status)</p>
+
+            @* ----- lifecycle buttons ----- *@
+            <div class="d-flex gap-2 flex-wrap mb-3">
+                @if (h.Status == "Draft")
+                {
+                    <div class="input-group" style="max-width:420px">
+                        <span class="input-group-text">Approver</span>
+                        <input class="form-control" @bind="approver" placeholder="Your name" />
+                        <button class="btn btn-success" disabled="@busy" @onclick='() => SetStatus("Approved")'>✓ Approve</button>
+                    </div>
+                    <FieldHelp Title="Approve"
+                               Text="Marks the policy as reviewed and ready. It records who approved it and when. You can still return it to Draft to make changes."
+                               Example="A manager approves the Q1-2026 incentive before payroll runs it." />
+                    <button class="btn btn-outline-danger" disabled="@busy" @onclick="() => confirmDeleteVersion = true">🗑 Delete draft</button>
+                    <FieldHelp Title="Delete draft"
+                               Text="Permanently removes this Draft version and everything in it — components, slab tables and rows, rules, multipliers and scales — plus any calculation runs made from it. If it's the policy's only version, the policy is removed too. Only Draft versions can be deleted, and this can't be undone." />
+                }
+                else if (h.Status == "Approved")
+                {
+                    <button class="btn btn-primary" disabled="@busy" @onclick='() => SetStatus("Active")'>▶ Activate</button>
+                    <button class="btn btn-outline-secondary" disabled="@busy" @onclick='() => SetStatus("Draft")'>↩ Return to Draft</button>
+                    <FieldHelp Title="Activate"
+                               Text="Makes this the live version used for calculations. Any other active version of the same policy is automatically archived, so only one is ever live." />
+                }
+                else if (h.Status == "Active")
+                {
+                    <button class="btn btn-outline-danger" disabled="@busy" @onclick='() => SetStatus("Archived")'>■ Archive</button>
+                    <FieldHelp Title="Archive"
+                               Text="Retires the version. It stays on record (and on past runs) but is no longer used for new calculations." />
+                }
+                else
+                {
+                    <span class="text-muted small">This version is archived — read-only. Use <b>Save as new version</b> to revive its setup into an editable draft.</span>
+                }
+
+                <button class="btn btn-outline-primary ms-auto" disabled="@busy" @onclick="() => showClone = !showClone">
+                    ⎘ Save as new version
+                </button>
+            </div>
+
+            @* ----- delete-draft confirmation ----- *@
+            @if (confirmDeleteVersion)
+            {
+                <div class="inset-form mb-3 border border-danger">
+                    <div class="fw-semibold text-danger mb-1">Delete this Draft version permanently?</div>
+                    <p class="small mb-2">
+                        Version <b>v@h.VersionNo</b> and all of its configuration will be removed and cannot be recovered.
+                        @if (detail!.Components.Count > 0 || detail.Rules.Count > 0)
+                        {
+                            <text>That includes @detail.Components.Count component(s) and @detail.Rules.Count rule(s).</text>
+                        }
+                        <b>Any calculation runs made from this draft will also be deleted.</b>
+                    </p>
+                    <div class="d-flex gap-2">
+                        <button class="btn btn-sm btn-danger" disabled="@busy" @onclick="DeleteVersion">Yes, delete permanently</button>
+                        <button class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="() => confirmDeleteVersion = false">Cancel</button>
+                    </div>
+                </div>
+            }
+
+            @* ----- clone form ----- *@
+            @if (showClone)
+            {
+                <div class="inset-form mb-3">
+                    <div class="fw-semibold mb-2">Create a new editable version from this one
+                        <FieldHelp Text="Copies every component, slab, rule and multiplier into a brand-new Draft version. The original is untouched. This is the safest way to change a live policy: clone, edit the numbers, approve, activate." />
+                    </div>
+                    <div class="row g-2 align-items-end">
+                        <div class="col-auto">
+                            <label class="form-label mb-0 small">Effective from</label>
+                            <input type="date" class="form-control form-control-sm" @bind="cloneFrom" />
+                        </div>
+                        <div class="col-auto">
+                            <label class="form-label mb-0 small">Effective to (optional)</label>
+                            <input type="date" class="form-control form-control-sm" @bind="cloneTo" />
+                        </div>
+                        <div class="col">
+                            <label class="form-label mb-0 small">Notes</label>
+                            <input class="form-control form-control-sm" @bind="cloneNotes" placeholder="e.g. Rates revised for 2027" />
+                        </div>
+                        <div class="col-auto">
+                            <button class="btn btn-sm btn-primary" disabled="@busy" @onclick="Clone">Create version</button>
+                        </div>
+                    </div>
+                </div>
+            }
+
+            @* ----- editable version details ----- *@
+            <div class="row g-3 align-items-end">
+                <div class="col-sm-3">
+                    <label class="form-label mb-0 small">Effective from
+                        <FieldHelp Text="First date this version is valid." />
+                    </label>
+                    <input type="date" class="form-control form-control-sm" @bind="editFrom" disabled="@(!CanEditMeta)" />
+                </div>
+                <div class="col-sm-3">
+                    <label class="form-label mb-0 small">Effective to
+                        <FieldHelp Text="Last date this version is valid. Blank = open-ended." />
+                    </label>
+                    <input type="date" class="form-control form-control-sm" @bind="editTo" disabled="@(!CanEditMeta)" />
+                </div>
+                <div class="col-sm-4">
+                    <label class="form-label mb-0 small">Notes</label>
+                    <input class="form-control form-control-sm" @bind="editNotes" disabled="@(!CanEditMeta)" />
+                </div>
+                <div class="col-sm-2">
+                    <button class="btn btn-sm btn-outline-success w-100" disabled="@(!CanEditMeta || busy)" @onclick="SaveMeta">Save details</button>
+                </div>
+            </div>
+            @if (!CanEditMeta)
+            {
+                <div class="form-text">Dates and notes can only be changed while the version is Draft or Approved.</div>
+            }
+        </div>
+    </div>
+
+    @* =================== FIELD LEGEND =================== *@
+    <details class="legend mb-4">
+        <summary>❓ What do these fields mean?</summary>
+        <div class="legend-body">
+            <div class="row">
+                <div class="col-md-6">
+                    <h6>Component types</h6>
+                    <dl class="legend-dl">
+                        <dt>FixedAmountValueSlab</dt><dd>Flat PKR amount by value-achievement band and tier.</dd>
+                        <dt>QualitativeUCC</dt><dd>Reward driven by Unique Chemist Count growth (GOLQ).</dd>
+                        <dt>PerPackUnitSlab</dt><dd>Per-pack PKR rate chosen from a units-sold ladder.</dd>
+                        <dt>BrandValueFixed</dt><dd>Fixed amount for one brand when its achievement is in range.</dd>
+                        <dt>BottomLineReward</dt><dd>Team bottom-line reward.</dd>
+                    </dl>
+                </div>
+                <div class="col-md-6">
+                    <h6>Slab table columns</h6>
+                    <dl class="legend-dl">
+                        <dt>Tier / Qualifier</dt><dd>How many focused brands cleared their threshold: ALL_THREE / TWO / ONE (MDL). Blank for others.</dd>
+                        <dt>Range</dt><dd>The metric band this row covers (e.g. 95%–99% achievement, or 0–5,000 units). An open upper bound is the top slab.</dd>
+                        <dt>Amount / PKR per pack</dt><dd>What this row pays: a flat amount, or a rate per pack, depending on the slab's output type.</dd>
+                        <dt>Top base</dt><dd>For an open top per-pack slab: the unit count the rate applies “on top of”.</dd>
+                    </dl>
+                </div>
+            </div>
+        </div>
+    </details>
+
+    @* =================== COMPONENTS (dynamic tabs — no long scroll) =================== *@
+    <h4 class="mt-4">Components
+        <FieldHelp Text="Each component is one building block of the policy — a quantitative slab, a qualitative reward, a per-pack ladder, and so on. Click a tab to open just that component." />
+    </h4>
+
+    @if (detail.Components.Count == 0 && !canEdit)
+    {
+        <p class="text-muted"><em>No components defined.</em></p>
+    }
+    else
+    {
+        @* ----- tab strip ----- *@
+        <ul class="nav nav-tabs component-tabs flex-wrap">
+            @foreach (var c in detail.Components)
+            {
+                <li class="nav-item">
+                    <button type="button" class="nav-link @(activeCompTab == c.ComponentId ? "active" : "")"
+                            @onclick="() => activeCompTab = c.ComponentId">
+                        @c.Name
+                        @if (!c.IsActive) { <span class="badge bg-secondary ms-1">off</span> }
+                        <span class="text-muted small ms-1">(@c.SlabSets.Count)</span>
+                    </button>
+                </li>
+            }
+            @if (canEdit)
+            {
+                <li class="nav-item">
+                    <button type="button" class="nav-link @(activeCompTab == -1 ? "active" : "")"
+                            @onclick="OpenAddCompTab">➕ Add component</button>
+                </li>
+            }
+        </ul>
+
+        @* ----- tab content ----- *@
+        <div class="tab-pane-body border border-top-0 rounded-bottom p-3 mb-4">
+        @if (activeCompTab == -1 && canEdit)
+        {
+            <div class="fw-semibold mb-2">Add a component
+                <FieldHelp Text="A component is one building block of the policy — a slab-based reward, a qualitative gate, a per-pack ladder. Create it first, then add its slab table(s)." />
+            </div>
+            @ComponentFields(compForm)
+            <div class="d-flex gap-2 mt-2">
+                <button class="btn btn-sm btn-success" disabled="@busy" @onclick="AddComponent">Create component</button>
+                <button class="btn btn-sm btn-outline-secondary" @onclick="CancelAddComp">Cancel</button>
+            </div>
+        }
+        @foreach (var c in detail.Components.Where(x => x.ComponentId == activeCompTab))
+        {
+            <div class="d-flex justify-content-between align-items-center mb-3 pb-2 border-bottom">
+                <span>
+                    <strong>@c.Name</strong>
+                    <code class="ms-2">@c.ComponentType</code>
+                    <FieldHelp Text="@ComponentTypeHelp(c.ComponentType)" />
+                    @if (!c.IsActive) { <span class="badge bg-secondary ms-2">inactive</span> }
+                </span>
+                <span class="d-flex align-items-center gap-2">
+                    @if (c.RoleGroup is not null) { <span class="text-muted small">@c.RoleGroup</span> }
+                    @if (canEdit)
+                    {
+                        <button class="btn btn-sm btn-outline-secondary" @onclick="() => ToggleCompEdit(c)">✎ Edit</button>
+                        <button class="btn btn-sm btn-outline-danger" disabled="@busy" @onclick="() => DeleteComponent(c.ComponentId)">🗑</button>
+                    }
+                </span>
+            </div>
+            <div>
+                @if (canEdit && compEdit.TryGetValue(c.ComponentId, out var cf) && cf is not null)
+                {
+                    <div class="inset-form mb-3">
+                        <div class="fw-semibold mb-2">Edit component</div>
+                        @ComponentFields(cf)
+                        <div class="d-flex gap-2 mt-2">
+                            <button class="btn btn-sm btn-success" disabled="@busy" @onclick="() => SaveComponent(c.ComponentId)">Save component</button>
+                            <button class="btn btn-sm btn-outline-secondary" @onclick="() => compEdit[c.ComponentId] = null">Cancel</button>
+                        </div>
+                    </div>
+                }
+                @if (c.ComponentType is "FixedAmountValueSlab" or "QualitativeUCC")
+                {
+                    <div class="row g-2 align-items-end mb-3 p-2 bg-light rounded">
+                        <div class="col-auto">
+                            <label class="form-label mb-0 small">
+                                @(c.ComponentType == "QualitativeUCC" ? "GOLQ threshold %" : "Brand value threshold %")
+                                <FieldHelp Text="@(c.ComponentType == "QualitativeUCC"
+                                    ? "The minimum UCC growth (GOLQ) a focused brand must reach to count toward the tier."
+                                    : "The minimum value achievement a focused brand must reach to count toward the tier.")"
+                                           Example="95 means a brand needs 95% to qualify." />
+                            </label>
+                            <input type="number" step="any" class="form-control form-control-sm" style="width:130px"
+                                   @bind="brandEdit[c.ComponentId]" />
+                        </div>
+                        <div class="col-auto">
+                            <div class="form-check">
+                                <input class="form-check-input" type="checkbox" id="ob@(c.ComponentId)"
+                                       @bind="obReqEdit[c.ComponentId]" />
+                                <label class="form-check-label small" for="ob@(c.ComponentId)">
+                                    Require Observation Month
+                                    <FieldHelp Text="When on, the employee must also hold performance in the month after the quarter to keep the reward." />
+                                </label>
+                            </div>
+                        </div>
+                        <div class="col-auto">
+                            <label class="form-label mb-0 small">OB threshold %
+                                <FieldHelp Text="The achievement the observation month must still reach." />
+                            </label>
+                            <input type="number" step="any" class="form-control form-control-sm" style="width:120px"
+                                   @bind="obThEdit[c.ComponentId]" />
+                        </div>
+                        <div class="col-auto">
+                            <button class="btn btn-sm btn-outline-success" disabled="@busy" @onclick="() => SaveParams(c.ComponentId)">Save rule</button>
+                        </div>
+                    </div>
+                }
+                @if (c.SlabSets.Count == 0)
+                {
+                    <em class="text-muted">No slab set (rule-driven component).</em>
+                }
+                @foreach (var ss in c.SlabSets)
+                {
+                    <div class="d-flex justify-content-between align-items-center mt-3">
+                        <div class="fw-semibold small">@ss.Name <span class="text-muted">· @ss.Code</span></div>
+                        @if (canEdit)
+                        {
+                            <button class="btn btn-sm btn-outline-danger" disabled="@busy" @onclick="() => DeleteSlabSet(ss.SlabSetId)">Delete table</button>
+                        }
+                    </div>
+                    <div class="mb-2 small text-muted d-flex flex-wrap gap-3">
+                        <span><code>@ss.SlabKind</code> <FieldHelp Text="@SlabKindHelp(ss.SlabKind)" /></span>
+                        <span>metric <code>@ss.MetricType</code> <FieldHelp Text="@MetricHelp(ss.MetricType)" /></span>
+                        <span>output <code>@ss.OutputType</code> <FieldHelp Text="@(ss.OutputType == "PerPackRate" ? "Each row pays a PKR rate per pack." : "Each row pays a flat PKR amount.")" /></span>
+                    </div>
+                    <table class="table table-sm table-bordered align-middle slab-table">
+                        <thead class="table-light">
+                            <tr>
+                                <th>Tier</th><th>#</th>
+                                @if (canEdit)
+                                {
+                                    <th>Lower</th><th>Upper</th><th>Top?</th>
+                                }
+                                else
+                                {
+                                    <th>Range</th>
+                                }
+                                <th>Label</th>
+                                <th>@(ss.OutputType == "PerPackRate" ? "PKR / pack" : "Amount (PKR)")</th>
+                                @if (canEdit) { <th>Top base</th> }
+                                <th style="width:150px"></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var s in ss.Slabs)
+                            {
+                                var e = rows[s.SlabId];
+                                <tr>
+                                    @if (canEdit)
+                                    {
+                                        <td><input class="form-control form-control-sm w-100" style="min-width:90px" @bind="e.QualifierKey" /></td>
+                                        <td><input type="number" class="form-control form-control-sm" style="width:64px" @bind="e.SlabNo" /></td>
+                                        <td><input type="number" step="any" class="form-control form-control-sm" style="width:100px" @bind="e.LowerBound" /></td>
+                                        <td><input type="number" step="any" class="form-control form-control-sm" style="width:100px" @bind="e.UpperBound" placeholder="open" /></td>
+                                        <td class="text-center"><input type="checkbox" class="form-check-input" @bind="e.IsTopSlab" /></td>
+                                        <td><input class="form-control form-control-sm" style="min-width:120px" @bind="e.Label" /></td>
+                                        <td><input type="number" step="any" class="form-control form-control-sm" style="width:120px" @bind="e.OutputValue" /></td>
+                                        <td><input type="number" step="any" class="form-control form-control-sm" style="width:100px" @bind="e.TopBaseThreshold" /></td>
+                                        <td class="text-nowrap">
+                                            <button class="btn btn-sm btn-outline-primary" disabled="@busy" @onclick="() => SaveSlabFull(s.SlabId)">Save</button>
+                                            <button class="btn btn-sm btn-outline-danger" disabled="@busy" @onclick="() => DeleteSlab(s.SlabId)">✕</button>
+                                        </td>
+                                    }
+                                    else
+                                    {
+                                        <td>@(s.QualifierKey ?? "—")</td>
+                                        <td>@s.SlabNo @(s.IsTopSlab ? "▲" : "")</td>
+                                        <td>@FmtRange(s)</td>
+                                        <td><small>@s.Label</small></td>
+                                        <td><input type="number" step="any" class="form-control form-control-sm" style="width:130px" @bind="e.OutputValue" /></td>
+                                        <td><button class="btn btn-sm btn-outline-primary" disabled="@busy" @onclick="() => SaveSlabFull(s.SlabId)">Save</button></td>
+                                    }
+                                </tr>
+                            }
+                            @if (canEdit && newRows.TryGetValue(ss.SlabSetId, out var nr) && nr is not null)
+                            {
+                                <tr class="new-row">
+                                    <td><input class="form-control form-control-sm" style="min-width:90px" @bind="nr.QualifierKey" /></td>
+                                    <td><input type="number" class="form-control form-control-sm" style="width:64px" @bind="nr.SlabNo" /></td>
+                                    <td><input type="number" step="any" class="form-control form-control-sm" style="width:100px" @bind="nr.LowerBound" /></td>
+                                    <td><input type="number" step="any" class="form-control form-control-sm" style="width:100px" @bind="nr.UpperBound" placeholder="open" /></td>
+                                    <td class="text-center"><input type="checkbox" class="form-check-input" @bind="nr.IsTopSlab" /></td>
+                                    <td><input class="form-control form-control-sm" style="min-width:120px" @bind="nr.Label" /></td>
+                                    <td><input type="number" step="any" class="form-control form-control-sm" style="width:120px" @bind="nr.OutputValue" /></td>
+                                    <td><input type="number" step="any" class="form-control form-control-sm" style="width:100px" @bind="nr.TopBaseThreshold" /></td>
+                                    <td class="text-nowrap">
+                                        <button class="btn btn-sm btn-success" disabled="@busy" @onclick="() => AddSlab(ss.SlabSetId)">Add</button>
+                                        <button class="btn btn-sm btn-outline-secondary" @onclick="() => newRows[ss.SlabSetId] = null">Cancel</button>
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                    @if (canEdit && (!newRows.TryGetValue(ss.SlabSetId, out var open) || open is null))
+                    {
+                        <button class="btn btn-sm btn-outline-success mb-2" @onclick="() => StartNewRow(ss)">➕ Add row</button>
+                    }
+                }
+
+                @if (canEdit)
+                {
+                    <div class="mt-2">
+                        @if (addSetForms.TryGetValue(c.ComponentId, out var sf) && sf is not null)
+                        {
+                            <div class="inset-form">
+                                <div class="fw-semibold mb-2">Add a slab table to “@c.Name”
+                                    <FieldHelp Text="A slab table is the set of rows the engine looks up. Choose how it's keyed and what it outputs, then add its rows." />
+                                </div>
+                                @SlabSetFields(sf)
+                                <div class="d-flex gap-2 mt-2">
+                                    <button class="btn btn-sm btn-success" disabled="@busy" @onclick="() => AddSlabSet(c.ComponentId)">Create slab table</button>
+                                    <button class="btn btn-sm btn-outline-secondary" @onclick="() => addSetForms[c.ComponentId] = null">Cancel</button>
+                                </div>
+                            </div>
+                        }
+                        else
+                        {
+                            <button class="btn btn-sm btn-outline-primary" @onclick="() => StartAddSet(c)">➕ Add slab table</button>
+                        }
+                    </div>
+                }
+            </div>
+        }
+        </div>@* /tab-pane-body *@
+    }
+
+    @if (!isDraft)
+    {
+        <div class="alert alert-warning py-2 small">
+            This version is <b>@h.Status</b>. Every part of it — components, slab tables, rows, bands, rules and dates —
+            is editable here. Changes are saved immediately and recorded in the audit history, and they take effect the
+            <b>next time the policy is run</b> (already-completed runs keep their stored results). To keep the live version
+            frozen instead, use <b>Save as new version</b> above to edit a Draft copy.
+        </div>
+    }
+
+    @* =================== RULES =================== *@
+    <h4 class="mt-4">Rules
+        <FieldHelp Text="Declarative gates the engine checks — eligibility, disqualifications, observation month, caps. Editable on any version status; every change is logged to the audit history." />
+    </h4>
+    @if (detail.Rules.Count == 0)
+    {
+        <p class="text-muted"><em>No rules defined@(canEdit ? " yet — add one below." : ".")</em></p>
+    }
+    else
+    {
+        <table class="table table-sm table-striped align-middle">
+            <thead class="table-light">
+                <tr><th>Type</th><th>Scope</th><th>Metric</th><th>Condition</th><th>Effect</th><th>Applies to</th><th>Description</th>@if (canEdit) { <th style="width:120px"></th> }</tr>
+            </thead>
+            <tbody>
+                @foreach (var r in detail.Rules)
+                {
+                    <tr>
+                        <td><span class="badge bg-dark">@r.RuleType</span></td>
+                        <td>@r.RuleScope</td>
+                        <td><code>@r.MetricCode</code></td>
+                        <td>@r.Operator @r.ThresholdNumeric@r.ThresholdText</td>
+                        <td>@r.Effect</td>
+                        <td><small>@(ComponentName(r.ComponentId) ?? "Whole policy")</small></td>
+                        <td><small>@r.Description</small></td>
+                        @if (canEdit)
+                        {
+                            <td class="text-nowrap">
+                                <button class="btn btn-sm btn-outline-secondary" @onclick="() => StartEditRule(r)">✎</button>
+                                <button class="btn btn-sm btn-outline-danger" disabled="@busy" @onclick="() => DeleteRule(r.RuleId)">✕</button>
+                            </td>
+                        }
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+
+    @if (canEdit)
+    {
+        @if (showAddRule || editingRuleId is not null)
+        {
+            <div class="inset-form">
+                <div class="fw-semibold mb-2">@(editingRuleId is null ? "Add a rule" : "Edit rule")
+                    <FieldHelp Text="A rule reads one metric and compares it to a threshold. The effect decides what happens when the comparison is true." />
+                </div>
+                @RuleFields(ruleForm)
+                <div class="d-flex gap-2 mt-2">
+                    <button class="btn btn-sm btn-success" disabled="@busy" @onclick="SaveRule">@(editingRuleId is null ? "Create rule" : "Save rule")</button>
+                    <button class="btn btn-sm btn-outline-secondary" @onclick="CancelRule">Cancel</button>
+                </div>
+            </div>
+        }
+        else
+        {
+            <button class="btn btn-outline-primary" @onclick="StartAddRule">➕ Add rule</button>
+        }
+    }
+}
+
+@code {
+    [Parameter] public int Id { get; set; }
+    private PolicyVersionDetailDto? detail;
+
+    // slab editing state
+    private class SlabEdit
+    {
+        public string? QualifierKey { get; set; }
+        public int SlabNo { get; set; }
+        public decimal LowerBound { get; set; }
+        public decimal? UpperBound { get; set; }
+        public bool IsTopSlab { get; set; }
+        public decimal OutputValue { get; set; }
+        public decimal? TopBaseThreshold { get; set; }
+        public string? Label { get; set; }
+        public SlabEdit() { }
+        public SlabEdit(SlabDto s)
+        {
+            QualifierKey = s.QualifierKey; SlabNo = s.SlabNo; LowerBound = s.LowerBound;
+            UpperBound = s.UpperBound; IsTopSlab = s.IsTopSlab; OutputValue = s.OutputValue;
+            TopBaseThreshold = s.TopBaseThreshold; Label = s.Label;
+        }
+        public SlabInput ToInput() => new(QualifierKey, SlabNo, LowerBound, UpperBound, IsTopSlab, OutputValue, TopBaseThreshold, Label);
+    }
+
+    private readonly Dictionary<int, SlabEdit> rows = new();
+    private readonly Dictionary<int, SlabEdit?> newRows = new();   // keyed by SlabSetId
+
+    // component params
+    private readonly Dictionary<int, decimal?> brandEdit = new();
+    private readonly Dictionary<int, bool> obReqEdit = new();
+    private readonly Dictionary<int, decimal?> obThEdit = new();
+
+    // lifecycle / meta
+    private string approver = "";
+    private DateOnly? editFrom, editTo;
+    private string? editNotes;
+    private bool showClone;
+    private bool confirmDeleteVersion;
+    private int activeCompTab = -1;   // ComponentId of the open tab; -1 = "Add component" tab
+    private DateOnly? cloneFrom = DateOnly.FromDateTime(DateTime.Today);
+    private DateOnly? cloneTo;
+    private string? cloneNotes;
+
+    private string? status;
+    private bool statusOk;
+    private bool denied;
+    private bool busy;
+
+    private bool isDraft => detail?.Header.Status == "Draft";
+    // Full editing (components, slab tables, slabs, rules, dates) is allowed on ANY version status
+    // per the policy owner's choice. Every change is still logged to audit.ConfigHistory, and a
+    // banner warns that edits to a non-Draft version take effect on the next run.
+    private bool canEdit => detail is not null;
+    private bool CanEditMeta => detail?.Header.Status is "Draft" or "Approved";
+
+    [CascadingParameter] private Task<AuthenticationState>? AuthState { get; set; }
+    private bool isAdmin;
+    private int? userCompanyId;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (AuthState is not null)
+        {
+            var user = (await AuthState).User;
+            isAdmin = user.IsAdmin();
+            userCompanyId = user.CompanyId();
+            approver = user.DisplayName() ?? user.Identity?.Name ?? "";
+        }
+        await Load();
+    }
+
+    private async Task Load()
+    {
+        detail = await Api.GetPolicyVersionAsync(Id);
+        rows.Clear(); newRows.Clear(); brandEdit.Clear(); obReqEdit.Clear(); obThEdit.Clear();
+        compEdit.Clear(); addSetForms.Clear();
+        showAddRule = false; editingRuleId = null;
+        if (detail is null) return;
+
+        if (!isAdmin && userCompanyId is int cid && detail.Header.CompanyId != cid)
+        {
+            denied = true; detail = null; return;
+        }
+
+        // Builder choices (types, enums, role groups, products, brands) for Draft editing.
+        lk = detail.Header.Status == "Draft" ? await Api.GetBuilderLookupsAsync(Id) : null;
+
+        foreach (var s in detail.Components.SelectMany(c => c.SlabSets).SelectMany(ss => ss.Slabs))
+            rows[s.SlabId] = new SlabEdit(s);
+        foreach (var c in detail.Components)
+        {
+            brandEdit[c.ComponentId] = c.BrandThreshold;
+            obReqEdit[c.ComponentId] = c.RequireObservation;
+            obThEdit[c.ComponentId] = c.ObThreshold;
+        }
+        // Keep the open component tab if it still exists; otherwise open the first one
+        // (or the "Add" tab when there are no components).
+        if (!detail.Components.Any(c => c.ComponentId == activeCompTab))
+            activeCompTab = detail.Components.Count > 0 ? detail.Components[0].ComponentId : -1;
+
+        editFrom = detail.Header.EffectiveFrom;
+        editTo = detail.Header.EffectiveTo;
+        editNotes = null; // notes aren't in the list DTO; left blank unless the user types
+    }
+
+    // ---- builder (component / slab-set / rule) state ----
+    private BuilderLookupsDto? lk;
+
+    // ---- searchable-dropdown option builders (used by the edit forms) ----
+    // Enum-style lookups: label is the Code; the Description is searchable too.
+    private static IReadOnlyList<SearchableSelectOption<string>> Opts(IReadOnlyList<OptionDto> src)
+        => src.Select(o => new SearchableSelectOption<string>(o.Code, o.Code, o.Description)).ToList();
+    private IReadOnlyList<SearchableSelectOption<int>> RoleGroupOpts()
+    {
+        var list = new List<SearchableSelectOption<int>> { new(0, "— none —") };
+        if (lk is not null) list.AddRange(lk.RoleGroups.Select(rg => new SearchableSelectOption<int>(rg.Id, $"{rg.Code} — {rg.Name}", rg.Code)));
+        return list;
+    }
+    private IReadOnlyList<SearchableSelectOption<int>> ProductOpts()
+    {
+        var list = new List<SearchableSelectOption<int>> { new(0, "— none —") };
+        if (lk is not null) list.AddRange(lk.Products.Select(p => new SearchableSelectOption<int>(p.Id, $"{p.Code} — {p.Name}", p.Code)));
+        return list;
+    }
+    private IReadOnlyList<SearchableSelectOption<int>> BrandFamilyOpts()
+    {
+        var list = new List<SearchableSelectOption<int>> { new(0, "— none —") };
+        if (lk is not null) list.AddRange(lk.BrandFamilies.Select(b => new SearchableSelectOption<int>(b.Id, $"{b.Code} — {b.Name}", b.Code)));
+        return list;
+    }
+    private IReadOnlyList<SearchableSelectOption<int>> RuleComponentOpts()
+    {
+        var list = new List<SearchableSelectOption<int>> { new(0, "Whole policy") };
+        if (detail is not null) list.AddRange(detail.Components.Select(c => new SearchableSelectOption<int>(c.ComponentId, c.Name)));
+        return list;
+    }
+
+    private ComponentForm compForm = new();
+    private readonly Dictionary<int, ComponentForm?> compEdit = new();     // componentId -> edit form (null = closed)
+    private readonly Dictionary<int, SlabSetForm?> addSetForms = new();     // componentId -> add-set form
+    private bool showAddRule;
+    private int? editingRuleId;
+    private RuleForm ruleForm = new();
+
+    private class ComponentForm
+    {
+        public string Code = "", Name = "";
+        public string ComponentType = "FixedAmountValueSlab";
+        public int RoleGroupId, ProductId, BrandFamilyId;   // 0 = none
+        public int SequenceNo = 1;
+        public bool IsActive = true;
+        public ComponentForm() { }
+        public ComponentForm(ComponentDto c)
+        {
+            Code = c.Code; Name = c.Name; ComponentType = c.ComponentType;
+            RoleGroupId = c.RoleGroupId ?? 0; ProductId = c.ProductId ?? 0; BrandFamilyId = c.BrandFamilyId ?? 0;
+            SequenceNo = c.SequenceNo; IsActive = c.IsActive;
+        }
+        public ComponentInput ToInput() => new(Code, Name, ComponentType,
+            RoleGroupId == 0 ? null : RoleGroupId, ProductId == 0 ? null : ProductId, BrandFamilyId == 0 ? null : BrandFamilyId,
+            SequenceNo, IsActive);
+    }
+
+    private class SlabSetForm
+    {
+        public int ComponentId;
+        public string Code = "", Name = "";
+        public string SlabKind = "FixedAmountByAchievementBand", CalcMethod = "LookupFixedAmount",
+                      MetricType = "PortfolioAchievementPct", OutputType = "Amount";
+        public string? Notes;
+        public SlabSetInput ToInput() => new(ComponentId == 0 ? null : ComponentId, Code, Name,
+            SlabKind, CalcMethod, MetricType, OutputType, Notes);
+    }
+
+    private class RuleForm
+    {
+        public int ComponentId;   // 0 = whole policy
+        public string RuleType = "Eligibility", RuleScope = "Portfolio", MetricCode = "";
+        public string Operator = ">=";
+        public decimal? ThresholdNumeric;
+        public string? ThresholdText;
+        public string Effect = "GateContinue";
+        public int SequenceNo = 1;
+        public string? Description;
+        public RuleForm() { }
+        public RuleForm(RuleDto r)
+        {
+            ComponentId = r.ComponentId ?? 0; RuleType = r.RuleType; RuleScope = r.RuleScope; MetricCode = r.MetricCode;
+            Operator = r.Operator; ThresholdNumeric = r.ThresholdNumeric; ThresholdText = r.ThresholdText;
+            Effect = r.Effect; SequenceNo = r.SequenceNo; Description = r.Description;
+        }
+        public RuleInput ToInput() => new(ComponentId == 0 ? null : ComponentId, RuleType, RuleScope, MetricCode,
+            Operator, ThresholdNumeric, ThresholdText, Effect, SequenceNo, Description);
+    }
+
+    private string? ComponentName(int? componentId) =>
+        componentId is int id ? detail?.Components.FirstOrDefault(c => c.ComponentId == id)?.Name : null;
+
+    // ---- component handlers ----
+    private void OpenAddCompTab()
+    {
+        compForm = new ComponentForm { SequenceNo = (detail?.Components.Count ?? 0) + 1 };
+        activeCompTab = -1;
+    }
+    private void CancelAddComp() =>
+        activeCompTab = detail?.Components.Count > 0 ? detail.Components[0].ComponentId : -1;
+    private async Task AddComponent()
+    {
+        busy = true;
+        try
+        {
+            var r = await Api.AddComponentAsync(Id, compForm.ToInput());
+            Show(r);
+            if (statusOk) { if (r.Id is int newId) activeCompTab = newId; await Load(); }
+        }
+        finally { busy = false; }
+    }
+    private void ToggleCompEdit(ComponentDto c)
+    {
+        if (compEdit.TryGetValue(c.ComponentId, out var f) && f is not null) compEdit[c.ComponentId] = null;
+        else compEdit[c.ComponentId] = new ComponentForm(c);
+    }
+    private async Task SaveComponent(int id)
+    {
+        if (compEdit.TryGetValue(id, out var f) && f is not null)
+        {
+            busy = true;
+            try { Show(await Api.UpdateComponentAsync(id, f.ToInput())); if (statusOk) await Load(); }
+            finally { busy = false; }
+        }
+    }
+    private async Task DeleteComponent(int id)
+    {
+        busy = true;
+        try { Show(await Api.DeleteComponentAsync(id)); if (statusOk) await Load(); }
+        finally { busy = false; }
+    }
+
+    // ---- slab-set handlers ----
+    private void StartAddSet(ComponentDto c) => addSetForms[c.ComponentId] = new SlabSetForm { ComponentId = c.ComponentId };
+    private async Task AddSlabSet(int componentId)
+    {
+        if (addSetForms.TryGetValue(componentId, out var f) && f is not null)
+        {
+            busy = true;
+            try { Show(await Api.AddSlabSetAsync(Id, f.ToInput())); if (statusOk) { addSetForms[componentId] = null; await Load(); } }
+            finally { busy = false; }
+        }
+    }
+    private async Task DeleteSlabSet(int slabSetId)
+    {
+        busy = true;
+        try { Show(await Api.DeleteSlabSetAsync(slabSetId)); if (statusOk) await Load(); }
+        finally { busy = false; }
+    }
+
+    // ---- rule handlers ----
+    private void StartAddRule() { ruleForm = new RuleForm(); editingRuleId = null; showAddRule = true; }
+    private void StartEditRule(RuleDto r) { ruleForm = new RuleForm(r); editingRuleId = r.RuleId; showAddRule = false; }
+    private void CancelRule() { showAddRule = false; editingRuleId = null; }
+    private async Task SaveRule()
+    {
+        busy = true;
+        try
+        {
+            var res = editingRuleId is int rid
+                ? await Api.UpdateRuleAsync(rid, ruleForm.ToInput())
+                : await Api.AddRuleAsync(Id, ruleForm.ToInput());
+            Show(res);
+            if (statusOk) { showAddRule = false; editingRuleId = null; await Load(); }
+        }
+        finally { busy = false; }
+    }
+    private async Task DeleteRule(int id)
+    {
+        busy = true;
+        try { Show(await Api.DeleteRuleAsync(id)); if (statusOk) await Load(); }
+        finally { busy = false; }
+    }
+
+    // ---- field renderers (shared by add + edit forms) ----
+    private RenderFragment ComponentFields(ComponentForm f) =>@<div class="row g-2">
+        @if (lk is null)
+        {
+            <div class="text-muted small">Loading choices…</div>
+        }
+        else
+        {
+            <div class="col-md-3">
+                <label class="form-label mb-0 small">Code <FieldHelp Text="Short unique id within this version." Example="QTR-FM-VALUE" /></label>
+                <input class="form-control form-control-sm" @bind="f.Code" />
+            </div>
+            <div class="col-md-5">
+                <label class="form-label mb-0 small">Name</label>
+                <input class="form-control form-control-sm" @bind="f.Name" placeholder="e.g. Quantitative – FM/SFM" />
+            </div>
+            <div class="col-md-4">
+                <label class="form-label mb-0 small">Type <FieldHelp Text="What this block rewards. Hover each for meaning." /></label>
+                <SearchableSelect TValue="string" Options="Opts(lk.ComponentTypes)" @bind-Value="f.ComponentType" Placeholder="Search type…" />
+            </div>
+            <div class="col-12">
+                <div class="form-text">@(lk.ComponentTypes.FirstOrDefault(o => o.Code == f.ComponentType)?.Description)</div>
+            </div>
+            <div class="col-md-4">
+                <label class="form-label mb-0 small">Role group <FieldHelp Text="Which role group this component pays. Optional." /></label>
+                <SearchableSelect TValue="int" Options="RoleGroupOpts()" @bind-Value="f.RoleGroupId" Placeholder="Search role group…" />
+            </div>
+            <div class="col-md-4">
+                <label class="form-label mb-0 small">Product <FieldHelp Text="A specific SKU, for per-pack components. Optional." /></label>
+                <SearchableSelect TValue="int" Options="ProductOpts()" @bind-Value="f.ProductId" Placeholder="Search product…" />
+            </div>
+            <div class="col-md-4">
+                <label class="form-label mb-0 small">Brand family <FieldHelp Text="A focused brand family, for brand components. Optional." /></label>
+                <SearchableSelect TValue="int" Options="BrandFamilyOpts()" @bind-Value="f.BrandFamilyId" Placeholder="Search brand family…" />
+            </div>
+            <div class="col-md-3">
+                <label class="form-label mb-0 small">Order <FieldHelp Text="Display / evaluation order among components." /></label>
+                <input type="number" class="form-control form-control-sm" @bind="f.SequenceNo" />
+            </div>
+            <div class="col-md-3 d-flex align-items-end">
+                <div class="form-check">
+                    <input class="form-check-input" type="checkbox" @bind="f.IsActive" id="ca@(f.GetHashCode())" />
+                    <label class="form-check-label small" for="ca@(f.GetHashCode())">Active</label>
+                </div>
+            </div>
+        }
+    </div>;
+
+    private RenderFragment SlabSetFields(SlabSetForm f) =>@<div class="row g-2">
+        @if (lk is null)
+        {
+            <div class="text-muted small">Loading choices…</div>
+        }
+        else
+        {
+            <div class="col-md-4">
+                <label class="form-label mb-0 small">Code <FieldHelp Text="Short unique id for this table within the version." Example="SS-FM-VALUE" /></label>
+                <input class="form-control form-control-sm" @bind="f.Code" />
+            </div>
+            <div class="col-md-8">
+                <label class="form-label mb-0 small">Name</label>
+                <input class="form-control form-control-sm" @bind="f.Name" placeholder="e.g. FM value slab" />
+            </div>
+            <div class="col-md-6">
+                <label class="form-label mb-0 small">Slab kind <FieldHelp Text="How the rows are keyed." /></label>
+                <SearchableSelect TValue="string" Options="Opts(lk.SlabKinds)" @bind-Value="f.SlabKind" Placeholder="Search slab kind…" />
+                <div class="form-text">@(lk.SlabKinds.FirstOrDefault(o => o.Code == f.SlabKind)?.Description)</div>
+            </div>
+            <div class="col-md-6">
+                <label class="form-label mb-0 small">Calc method <FieldHelp Text="How the matched row turns into money." /></label>
+                <SearchableSelect TValue="string" Options="Opts(lk.CalcMethods)" @bind-Value="f.CalcMethod" Placeholder="Search calc method…" />
+                <div class="form-text">@(lk.CalcMethods.FirstOrDefault(o => o.Code == f.CalcMethod)?.Description)</div>
+            </div>
+            <div class="col-md-6">
+                <label class="form-label mb-0 small">Metric <FieldHelp Text="What the rows are matched against." /></label>
+                <SearchableSelect TValue="string" Options="Opts(lk.MetricTypes)" @bind-Value="f.MetricType" Placeholder="Search metric…" />
+                <div class="form-text">@(lk.MetricTypes.FirstOrDefault(o => o.Code == f.MetricType)?.Description)</div>
+            </div>
+            <div class="col-md-6">
+                <label class="form-label mb-0 small">Output <FieldHelp Text="What each row pays." /></label>
+                <SearchableSelect TValue="string" Options="Opts(lk.OutputTypes)" @bind-Value="f.OutputType" Placeholder="Search output…" />
+                <div class="form-text">@(lk.OutputTypes.FirstOrDefault(o => o.Code == f.OutputType)?.Description)</div>
+            </div>
+            <div class="col-12">
+                <label class="form-label mb-0 small">Notes (optional)</label>
+                <input class="form-control form-control-sm" @bind="f.Notes" />
+            </div>
+        }
+    </div>;
+
+    private RenderFragment RuleFields(RuleForm f) =>@<div class="row g-2">
+        @if (lk is null)
+        {
+            <div class="text-muted small">Loading choices…</div>
+        }
+        else
+        {
+            <div class="col-md-3">
+                <label class="form-label mb-0 small">Rule type <FieldHelp Text="The kind of check." /></label>
+                <SearchableSelect TValue="string" Options="Opts(lk.RuleTypes)" @bind-Value="f.RuleType" Placeholder="Search rule type…" />
+                <div class="form-text">@(lk.RuleTypes.FirstOrDefault(o => o.Code == f.RuleType)?.Description)</div>
+            </div>
+            <div class="col-md-3">
+                <label class="form-label mb-0 small">Scope <FieldHelp Text="What the rule looks at." /></label>
+                <SearchableSelect TValue="string" Options="Opts(lk.RuleScopes)" @bind-Value="f.RuleScope" Placeholder="Search scope…" />
+            </div>
+            <div class="col-md-3">
+                <label class="form-label mb-0 small">Metric code <FieldHelp Text="The named metric the engine reads." Example="PortfolioValueAchPct, DiscountPct, UccGolq" /></label>
+                <input class="form-control form-control-sm" @bind="f.MetricCode" placeholder="PortfolioValueAchPct" />
+            </div>
+            <div class="col-md-3">
+                <label class="form-label mb-0 small">Applies to <FieldHelp Text="Limit the rule to one component, or leave as the whole policy." /></label>
+                <SearchableSelect TValue="int" Options="RuleComponentOpts()" @bind-Value="f.ComponentId" Placeholder="Search component…" />
+            </div>
+            <div class="col-md-2">
+                <label class="form-label mb-0 small">Operator</label>
+                <SearchableSelect TValue="string" Options="Opts(lk.Operators)" @bind-Value="f.Operator" Placeholder="Operator…" />
+            </div>
+            <div class="col-md-3">
+                <label class="form-label mb-0 small">Threshold (number) <FieldHelp Text="The numeric value to compare against. Use either this or the text threshold." Example="95" /></label>
+                <input type="number" step="any" class="form-control form-control-sm" @bind="f.ThresholdNumeric" />
+            </div>
+            <div class="col-md-3">
+                <label class="form-label mb-0 small">Threshold (text)</label>
+                <input class="form-control form-control-sm" @bind="f.ThresholdText" placeholder="optional" />
+            </div>
+            <div class="col-md-4">
+                <label class="form-label mb-0 small">Effect <FieldHelp Text="What happens when the comparison is true." /></label>
+                <SearchableSelect TValue="string" Options="Opts(lk.Effects)" @bind-Value="f.Effect" Placeholder="Search effect…" />
+                <div class="form-text">@(lk.Effects.FirstOrDefault(o => o.Code == f.Effect)?.Description)</div>
+            </div>
+            <div class="col-md-2">
+                <label class="form-label mb-0 small">Order</label>
+                <input type="number" class="form-control form-control-sm" @bind="f.SequenceNo" />
+            </div>
+            <div class="col-12">
+                <label class="form-label mb-0 small">Description (optional)</label>
+                <input class="form-control form-control-sm" @bind="f.Description" placeholder="Plain-language summary for reviewers" />
+            </div>
+        }
+    </div>;
+
+    private void Show(ConfigWriteResult r) { status = r.Message; statusOk = r.Success; }
+
+    // ---- lifecycle ----
+    private async Task SetStatus(string target)
+    {
+        busy = true;
+        try { Show(await Api.SetVersionStatusAsync(Id, new SetVersionStatusRequest(target, approver))); await Load(); }
+        finally { busy = false; }
+    }
+
+    private async Task SaveMeta()
+    {
+        if (editFrom is null) { status = "Pick an 'effective from' date."; statusOk = false; return; }
+        busy = true;
+        try { Show(await Api.UpdateVersionMetaAsync(Id, new UpdateVersionMetaRequest(editFrom.Value, editTo, editNotes))); await Load(); }
+        finally { busy = false; }
+    }
+
+    private async Task Clone()
+    {
+        if (cloneFrom is null) { status = "Pick an 'effective from' date for the new version."; statusOk = false; return; }
+        busy = true;
+        try
+        {
+            var r = await Api.CloneVersionAsync(Id, new CloneVersionRequest(cloneFrom.Value, cloneTo, cloneNotes));
+            if (r.Success && r.Id is int newId) Nav.NavigateTo($"/policies/{newId}");
+            else Show(r);
+        }
+        finally { busy = false; }
+    }
+
+    private async Task DeleteVersion()
+    {
+        busy = true;
+        try
+        {
+            var r = await Api.DeleteVersionAsync(Id);
+            if (r.Success) Nav.NavigateTo("/policies");   // version is gone — return to the list
+            else { confirmDeleteVersion = false; Show(r); }
+        }
+        finally { busy = false; }
+    }
+
+    // ---- component params ----
+    private async Task SaveParams(int componentId)
+    {
+        busy = true;
+        try
+        {
+            var ok = await Api.UpdateComponentParamsAsync(componentId,
+                new UpdateComponentParamsRequest(brandEdit[componentId], obReqEdit[componentId], obThEdit[componentId]));
+            status = ok ? "Component rule saved. Re-run the policy to apply (logged to audit.ConfigHistory)." : "Component update failed.";
+            statusOk = ok;
+        }
+        finally { busy = false; }
+    }
+
+    // ---- slab CRUD ----
+    private void StartNewRow(SlabSetDto ss)
+    {
+        var nextNo = ss.Slabs.Count == 0 ? 1 : ss.Slabs.Max(s => s.SlabNo) + 1;
+        newRows[ss.SlabSetId] = new SlabEdit { SlabNo = nextNo, LowerBound = 0 };
+    }
+
+    private async Task AddSlab(int slabSetId)
+    {
+        if (newRows.TryGetValue(slabSetId, out var nr) && nr is not null)
+        {
+            busy = true;
+            try { Show(await Api.AddSlabAsync(slabSetId, nr.ToInput())); if (statusOk) { newRows[slabSetId] = null; await Load(); } }
+            finally { busy = false; }
+        }
+    }
+
+    private async Task SaveSlabFull(int slabId)
+    {
+        busy = true;
+        try { Show(await Api.UpdateSlabFullAsync(slabId, rows[slabId].ToInput())); await Load(); }
+        finally { busy = false; }
+    }
+
+    private async Task DeleteSlab(int slabId)
+    {
+        busy = true;
+        try { Show(await Api.DeleteSlabAsync(slabId)); if (statusOk) await Load(); }
+        finally { busy = false; }
+    }
+
+    // ---- display helpers ----
+    private static string FmtRange(SlabDto s) =>
+        s.UpperBound is null ? $"{s.LowerBound:0.##}+" : $"{s.LowerBound:0.##} – {s.UpperBound:0.##}";
+
+    private static string StatusClass(string status) => status switch
+    {
+        "Active" => "badge-active",
+        "Approved" => "badge-approved",
+        "Draft" => "badge-draft",
+        "Archived" => "badge-archived",
+        _ => "bg-secondary",
+    };
+
+    private static string StatusExplain(string status) => status switch
+    {
+        "Draft" => "Draft — freely editable. Add and change slabs and rules here; nobody is paid from a draft. Approve it when it's ready.",
+        "Approved" => "Approved — reviewed and locked for structure. Activate it to make it the live version, or return it to Draft to edit.",
+        "Active" => "Active — this is the live version used for calculations. To change it safely, save it as a new version.",
+        "Archived" => "Archived — retired and read-only, kept for history and past runs.",
+        _ => "",
+    };
+
+    private static string ComponentTypeHelp(string t) => t switch
+    {
+        "FixedAmountValueSlab" => "Pays a flat PKR amount looked up by the employee's value-achievement band and tier.",
+        "QualitativeUCC" => "A qualitative reward driven by Unique Chemist Count growth (GOLQ).",
+        "PerPackUnitSlab" => "Pays a per-pack PKR rate chosen from a units-sold ladder.",
+        "BrandValueFixed" => "A fixed PKR amount for one brand when its value achievement falls in a range.",
+        "BottomLineReward" => "A team bottom-line reward component.",
+        _ => "A policy component.",
+    };
+
+    private static string SlabKindHelp(string k) => k switch
+    {
+        "FixedAmountByAchievementBand" => "Rows are achievement bands; each pays a flat amount.",
+        "PerUnitByUnitBand" => "Rows are unit bands; each sets a per-pack rate.",
+        "FixedAmountByValueRange" => "Rows are value-achievement ranges; each pays a flat amount.",
+        _ => "How the rows are keyed and read.",
+    };
+
+    private static string MetricHelp(string m) => m switch
+    {
+        "PortfolioAchievementPct" => "Overall value achievement as a percentage of target.",
+        "Units" => "Total packs/units sold.",
+        "BrandValueAchievementPct" => "A single brand's value achievement percentage.",
+        _ => "The measured quantity the rows are matched against.",
+    };
+}

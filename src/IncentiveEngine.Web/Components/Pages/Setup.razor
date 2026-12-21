@@ -1,0 +1,694 @@
+@page "/setup"
+@rendermode InteractiveServer
+@attribute [Authorize]
+@using IncentiveEngine.Domain
+@inject ApiClient Api
+
+<PageTitle>Reference data setup</PageTitle>
+
+<div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
+    <div>
+        <h1 class="mb-1">Reference data</h1>
+        <p class="text-muted mb-0" style="max-width:720px">
+            Set up the building blocks your policies refer to. A <strong>company</strong> has
+            <strong>business units</strong>; each business unit has <strong>brand families</strong>
+            (groups of SKUs) and <strong>products</strong> (individual SKUs). Hover any
+            <span class="fh-inline">i</span> for a plain-language explanation.
+        </p>
+    </div>
+    <div class="d-flex gap-2">
+        @if (companyId > 0)
+        {
+            <button class="btn btn-outline-primary" @onclick="ImportFromStaging" disabled="@importing" title="Insert/refresh reference data from the synced Oracle staging masters (staging wins).">
+                @if (importing) { <span class="spinner-border spinner-border-sm"></span> <text> Importing…</text> } else { <text>⟳ Import from staging</text> }
+            </button>
+        }
+        <a class="btn btn-outline-secondary" href="/policies">← Policy Builder</a>
+    </div>
+</div>
+<hr class="mt-2 mb-3" />
+@if (importMsg is not null)
+{
+    <div class="alert @(importOk ? "alert-success" : "alert-danger") py-2 px-3">@importMsg</div>
+}
+
+@if (companies is null)
+{
+    <p><em>Loading…</em></p>
+}
+else
+{
+    @* ---------- Company scope ---------- *@
+    <div class="card mb-4 border-secondary-subtle">
+        <div class="card-body d-flex align-items-center flex-wrap gap-3">
+            <label class="form-label mb-0 fw-semibold">Company
+                <FieldHelp Text="The business these units, brands and products belong to. Each company's reference data is kept separate."
+                           Example="MDL (Martin Dow Ltd) or MDM (BU D&amp;C)." />
+            </label>
+            @if (isAdmin)
+            {
+                <div style="max-width:320px;width:100%">
+                    <SearchableSelect TValue="int" Options="CompanyOptions()"
+                                      @bind-Value="companyId" @bind-Value:after="OnCompanyChanged"
+                                      Placeholder="Search a company…" />
+                </div>
+            }
+            else
+            {
+                <span class="badge bg-secondary fs-6">@lockedCompanyCode</span>
+                <span class="text-muted small">You manage your own company's reference data.</span>
+            }
+        </div>
+    </div>
+
+    @if (companyId <= 0)
+    {
+        <div class="alert alert-info">Choose a company above to manage its business units, brand families and products.</div>
+    }
+    else
+    {
+        @* ======================= Business Units ======================= *@
+        <div class="card mb-4 shadow-sm">
+            <div class="card-header fw-semibold">
+                1 · Business units
+                <FieldHelp Title="Business unit"
+                           Text="A division, team or sales force inside the company. Policies, brands and products are organised under it."
+                           Example="BH-1, BH-2, KNIGHTS (MDL) or D&amp;C (MDM)." />
+            </div>
+            <div class="card-body">
+                @if (businessUnits is null)
+                {
+                    <p><em>Loading…</em></p>
+                }
+                else
+                {
+                    @if (businessUnits.Count == 0)
+                    {
+                        <p class="text-muted">No business units yet — add the first one below.</p>
+                    }
+                    else
+                    {
+                        <table class="table table-sm table-hover align-middle">
+                            <thead class="table-light"><tr><th>Code</th><th>Name</th><th>Status</th><th class="text-end">Actions</th></tr></thead>
+                            <tbody>
+                                @foreach (var b in businessUnits)
+                                {
+                                    <tr class="@(b.IsActive ? "" : "text-muted")">
+                                        <td><code>@b.Code</code></td>
+                                        <td>@b.Name</td>
+                                        <td>
+                                            @if (b.IsActive) { <span class="badge badge-active">Active</span> }
+                                            else { <span class="badge badge-archived">Inactive</span> }
+                                        </td>
+                                        <td class="text-end">
+                                            <button class="btn btn-sm btn-link p-0 me-3" @onclick="() => StartEditBu(b)">Edit</button>
+                                            <button class="btn btn-sm @(b.IsActive ? "btn-outline-danger" : "btn-outline-success") py-0"
+                                                    @onclick="() => ToggleBuActive(b)">
+                                                @(b.IsActive ? "Deactivate" : "Activate")
+                                            </button>
+                                        </td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    }
+
+                    <div class="inset-form">
+                        <div class="row g-2 align-items-end">
+                            <div class="col-sm-3">
+                                <label class="form-label mb-1">Code
+                                    <FieldHelp Text="A short unique identifier within the company — letters, numbers, dashes. Also used as the second part of auto-generated policy names/codes." Example="&quot;BH-1&quot; → MDL-BH-1-2026-Q1-OB" />
+                                </label>
+                                <input class="form-control form-control-sm" maxlength="30" @bind="buCode" placeholder="e.g. BH-1" readonly="@(editingBuId > 0)" />
+                            </div>
+                            <div class="col-sm-5">
+                                <label class="form-label mb-1">Name
+                                    <FieldHelp Text="The human-friendly name shown throughout the app." Example="&quot;Business House 1&quot;" />
+                                </label>
+                                <input class="form-control form-control-sm" maxlength="150" @bind="buName" placeholder="e.g. Business House 1" />
+                            </div>
+                            <div class="col-sm-2">
+                                <div class="form-check mt-4">
+                                    <input class="form-check-input" type="checkbox" id="buActive" @bind="buActive" />
+                                    <label class="form-check-label" for="buActive">Active</label>
+                                </div>
+                            </div>
+                            <div class="col-sm-2">
+                                <button class="btn btn-primary btn-sm w-100" @onclick="SaveBusinessUnit" disabled="@savingBu">
+                                    @if (savingBu) { <span class="spinner-border spinner-border-sm"></span> } else { <text>@(editingBuId > 0 ? "Save changes" : "Add unit")</text> }
+                                </button>
+                                @if (editingBuId > 0)
+                                {
+                                    <button class="btn btn-link btn-sm w-100 p-0 mt-1" @onclick="CancelEditBu">Cancel</button>
+                                }
+                            </div>
+                        </div>
+                        @if (buMsg is not null)
+                        {
+                            <div class="alert @(buOk ? "alert-success" : "alert-danger") py-1 px-2 mt-2 mb-0 small">@buMsg</div>
+                        }
+                    </div>
+                }
+            </div>
+        </div>
+
+        @* ---------- business-unit picker for brands + products ---------- *@
+        <div class="card mb-4 border-secondary-subtle">
+            <div class="card-body d-flex align-items-center flex-wrap gap-3">
+                <label class="form-label mb-0 fw-semibold">Business unit
+                    <FieldHelp Text="Brand families and products are added under one business unit. Pick which unit you're editing." />
+                </label>
+                <div style="max-width:320px;width:100%">
+                    <SearchableSelect TValue="int" Options="BuOptions()"
+                                      @bind-Value="selectedBuId" @bind-Value:after="OnBuChanged"
+                                      Disabled="@(businessUnits is null || businessUnits.Count == 0)"
+                                      Placeholder="Search a business unit…" />
+                </div>
+                @if (businessUnits is not null && businessUnits.Count == 0)
+                {
+                    <span class="text-muted small">Add a business unit first.</span>
+                }
+            </div>
+        </div>
+
+        @if (selectedBuId > 0)
+        {
+            @* ======================= Brand Families ======================= *@
+            <div class="card mb-4 shadow-sm">
+                <div class="card-header fw-semibold">
+                    2 · Brand families <span class="text-muted">in @SelectedBuLabel</span>
+                    <FieldHelp Title="Brand family"
+                               Text="A group of related SKUs treated as one &quot;focused brand&quot; in a policy."
+                               Example="&quot;Duvel Plus &amp; Duvel Plus XR Range&quot; or &quot;Prelin 50 &amp; 100mg&quot;." />
+                </div>
+                <div class="card-body">
+                    @if (brandFamilies is null)
+                    {
+                        <p><em>Loading…</em></p>
+                    }
+                    else
+                    {
+                        @if (brandFamilies.Count == 0)
+                        {
+                            <p class="text-muted">No brand families in this unit yet.</p>
+                        }
+                        else
+                        {
+                            <table class="table table-sm table-hover align-middle">
+                                <thead class="table-light"><tr><th>Code</th><th>Name</th><th>Focused</th><th>Status</th><th class="text-end">Actions</th></tr></thead>
+                                <tbody>
+                                    @foreach (var bf in brandFamilies)
+                                    {
+                                        <tr class="@(bf.IsActive ? "" : "text-muted")">
+                                            <td><code>@bf.Code</code></td>
+                                            <td>@bf.Name</td>
+                                            <td>@(bf.IsFocused ? "★ Yes" : "—")</td>
+                                            <td>
+                                                @if (bf.IsActive) { <span class="badge badge-active">Active</span> }
+                                                else { <span class="badge badge-archived">Inactive</span> }
+                                            </td>
+                                            <td class="text-end">
+                                                <button class="btn btn-sm btn-link p-0 me-3" @onclick="() => StartEditBf(bf)">Edit</button>
+                                                <button class="btn btn-sm @(bf.IsActive ? "btn-outline-danger" : "btn-outline-success") py-0"
+                                                        @onclick="() => ToggleBfActive(bf)">
+                                                    @(bf.IsActive ? "Deactivate" : "Activate")
+                                                </button>
+                                            </td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        }
+
+                        <div class="inset-form">
+                            <div class="row g-2 align-items-end">
+                                <div class="col-sm-3">
+                                    <label class="form-label mb-1">Code
+                                        <FieldHelp Text="Short unique identifier within this business unit." Example="&quot;DUVEL&quot;" />
+                                    </label>
+                                    <input class="form-control form-control-sm" maxlength="40" @bind="bfCode" placeholder="e.g. DUVEL" readonly="@(editingBfId > 0)" />
+                                </div>
+                                <div class="col-sm-5">
+                                    <label class="form-label mb-1">Name
+                                        <FieldHelp Text="The family's display name." Example="&quot;Duvel Plus &amp; Duvel Plus XR Range&quot;" />
+                                    </label>
+                                    <input class="form-control form-control-sm" maxlength="150" @bind="bfName" placeholder="e.g. Duvel Plus Range" />
+                                </div>
+                                <div class="col-sm-2">
+                                    <div class="form-check mt-4">
+                                        <input class="form-check-input" type="checkbox" id="bfFocused" @bind="bfFocused" />
+                                        <label class="form-check-label" for="bfFocused">Focused
+                                            <FieldHelp Text="Tick if this family is one of the policy's focused brands (the ones its thresholds are tested against)." />
+                                        </label>
+                                    </div>
+                                    @if (editingBfId > 0)
+                                    {
+                                        <div class="form-check">
+                                            <input class="form-check-input" type="checkbox" id="bfActive" @bind="bfActive" />
+                                            <label class="form-check-label" for="bfActive">Active</label>
+                                        </div>
+                                    }
+                                </div>
+                                <div class="col-sm-2">
+                                    <button class="btn btn-primary btn-sm w-100" @onclick="SaveBrandFamily" disabled="@savingBf">
+                                        @if (savingBf) { <span class="spinner-border spinner-border-sm"></span> } else { <text>@(editingBfId > 0 ? "Save changes" : "Add family")</text> }
+                                    </button>
+                                    @if (editingBfId > 0)
+                                    {
+                                        <button class="btn btn-link btn-sm w-100 p-0 mt-1" @onclick="CancelEditBf">Cancel</button>
+                                    }
+                                </div>
+                            </div>
+                            @if (bfMsg is not null)
+                            {
+                                <div class="alert @(bfOk ? "alert-success" : "alert-danger") py-1 px-2 mt-2 mb-0 small">@bfMsg</div>
+                            }
+                        </div>
+                    }
+                </div>
+            </div>
+
+            @* ======================= Products ======================= *@
+            <div class="card mb-4 shadow-sm">
+                <div class="card-header fw-semibold">
+                    3 · Products <span class="text-muted">in @SelectedBuLabel</span>
+                    <FieldHelp Title="Product (SKU)"
+                               Text="An individual sellable item. Optionally grouped under a brand family."
+                               Example="&quot;Duvel Plus 10mg 14s&quot;." />
+                </div>
+                <div class="card-body">
+                    @if (products is null)
+                    {
+                        <p><em>Loading…</em></p>
+                    }
+                    else
+                    {
+                        @if (products.Count == 0)
+                        {
+                            <p class="text-muted">No products in this unit yet.</p>
+                        }
+                        else
+                        {
+                            <table class="table table-sm table-hover align-middle">
+                                <thead class="table-light"><tr><th>Code</th><th>Name</th><th>Brand family</th><th>Source (grp/prd)</th><th>Focused</th><th>New launch</th><th>Status</th><th class="text-end">Actions</th></tr></thead>
+                                <tbody>
+                                    @foreach (var p in products)
+                                    {
+                                        <tr class="@(p.IsActive ? "" : "text-muted")">
+                                            <td><code>@p.Code</code></td>
+                                            <td>@p.Name</td>
+                                            <td>@(p.BrandFamilyName ?? "—")</td>
+                                            <td><small class="text-muted">@(string.IsNullOrEmpty(p.SourceGrpId) && string.IsNullOrEmpty(p.SourcePrdId) ? "—" : $"{p.SourceGrpId ?? "?"} / {p.SourcePrdId ?? "?"}")</small></td>
+                                            <td>@(p.IsFocusedBrand ? "★ Yes" : "—")</td>
+                                            <td>@(p.IsNewLaunch ? "Yes" : "—")</td>
+                                            <td>
+                                                @if (p.IsActive) { <span class="badge badge-active">Active</span> }
+                                                else { <span class="badge badge-archived">Inactive</span> }
+                                            </td>
+                                            <td class="text-end">
+                                                <button class="btn btn-sm btn-link p-0 me-3" @onclick="() => StartEditProduct(p)">Edit</button>
+                                                <button class="btn btn-sm @(p.IsActive ? "btn-outline-danger" : "btn-outline-success") py-0"
+                                                        @onclick="() => ToggleProductActive(p)">
+                                                    @(p.IsActive ? "Deactivate" : "Activate")
+                                                </button>
+                                            </td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        }
+
+                        <div class="inset-form">
+                            <div class="row g-2 align-items-end">
+                                <div class="col-sm-2">
+                                    <label class="form-label mb-1">Code
+                                        <FieldHelp Text="Short unique identifier within this business unit — often the SKU code." Example="&quot;DUV-10-14&quot;" />
+                                    </label>
+                                    <input class="form-control form-control-sm" maxlength="50" @bind="pCode" placeholder="e.g. DUV-10-14" readonly="@(editingProductId > 0)" />
+                                </div>
+                                <div class="col-sm-3">
+                                    <label class="form-label mb-1">Name
+                                        <FieldHelp Text="The product's display name." Example="&quot;Duvel Plus 10mg 14s&quot;" />
+                                    </label>
+                                    <input class="form-control form-control-sm" maxlength="200" @bind="pName" placeholder="e.g. Duvel Plus 10mg 14s" />
+                                </div>
+                                <div class="col-sm-3">
+                                    <label class="form-label mb-1">Brand family <span class="text-muted">(optional)</span>
+                                        <FieldHelp Text="The family this SKU belongs to. Leave blank for an ungrouped product." />
+                                    </label>
+                                    <SearchableSelect TValue="int" Options="BrandFamilyOptions()"
+                                                      @bind-Value="pBrandFamilyId"
+                                                      Placeholder="Search brand family…" />
+                                </div>
+                                <div class="col-sm-2">
+                                    <div class="form-check">
+                                        <input class="form-check-input" type="checkbox" id="pFocused" @bind="pFocused" />
+                                        <label class="form-check-label" for="pFocused">Focused
+                                            <FieldHelp Text="Tick if this SKU is itself a focused brand for incentive purposes." />
+                                        </label>
+                                    </div>
+                                    <div class="form-check">
+                                        <input class="form-check-input" type="checkbox" id="pNew" @bind="pNewLaunch" />
+                                        <label class="form-check-label" for="pNew">New launch
+                                            <FieldHelp Text="Tick for a newly launched SKU that is excluded from the base portfolio target." />
+                                        </label>
+                                    </div>
+                                    @if (editingProductId > 0)
+                                    {
+                                        <div class="form-check">
+                                            <input class="form-check-input" type="checkbox" id="pActive" @bind="pActive" />
+                                            <label class="form-check-label" for="pActive">Active</label>
+                                        </div>
+                                    }
+                                </div>
+                                <div class="col-sm-2">
+                                    <button class="btn btn-primary btn-sm w-100" @onclick="SaveProduct" disabled="@savingP">
+                                        @if (savingP) { <span class="spinner-border spinner-border-sm"></span> } else { <text>@(editingProductId > 0 ? "Save changes" : "Add product")</text> }
+                                    </button>
+                                    @if (editingProductId > 0)
+                                    {
+                                        <button class="btn btn-link btn-sm w-100 p-0 mt-1" @onclick="CancelEditProduct">Cancel</button>
+                                    }
+                                </div>
+                            </div>
+                            <div class="row g-2 align-items-end mt-1">
+                                <div class="col-sm-5">
+                                    <label class="form-label mb-1">Source product group <span class="text-muted">(Oracle)</span>
+                                        <FieldHelp Text="The Oracle product group (stg.ProductGroups) this SKU maps to. Saved as SourceGrpId and used to drive the dependent source-product list." />
+                                    </label>
+                                    <SearchableSelect TValue="string" Options="ProductGroupOptions()"
+                                                      @bind-Value="pSourceGrpId" @bind-Value:after="OnSourceGroupChanged"
+                                                      Disabled="@(companyId <= 0)"
+                                                      Placeholder="Search Oracle product group…" />
+                                </div>
+                                <div class="col-sm-5">
+                                    <label class="form-label mb-1">Source product <span class="text-muted">(Oracle)</span>
+                                        <FieldHelp Text="The Oracle product (stg.Products) within the selected group. Saved as SourcePrdId — this is what links the SKU to its GMV/target rows." />
+                                    </label>
+                                    <SearchableSelect TValue="string" Options="OracleProductOptions()"
+                                                      @bind-Value="pSourcePrdId"
+                                                      Disabled="@(string.IsNullOrEmpty(pSourceGrpId))"
+                                                      Placeholder="@(string.IsNullOrEmpty(pSourceGrpId) ? "Select a group first…" : "Search Oracle product…")" />
+                                </div>
+                                <div class="col-sm-2">
+                                    <span class="form-text">Maps to <code>SourceGrpID</code> / <code>SourcePrdID</code>.</span>
+                                </div>
+                            </div>
+                            @if (pMsg is not null)
+                            {
+                                <div class="alert @(pOk ? "alert-success" : "alert-danger") py-1 px-2 mt-2 mb-0 small">@pMsg</div>
+                            }
+                        </div>
+                    }
+                </div>
+            </div>
+        }
+    }
+}
+
+@code {
+    private IReadOnlyList<CompanyDto>? companies;
+    private IReadOnlyList<BusinessUnitRowDto>? businessUnits;
+    private IReadOnlyList<BrandFamilyDto>? brandFamilies;
+    private IReadOnlyList<ProductDto>? products;
+
+    // ---- searchable-dropdown option builders ----
+    private IReadOnlyList<SearchableSelectOption<int>> CompanyOptions()
+    {
+        var list = new List<SearchableSelectOption<int>> { new(0, "Choose a company…") };
+        if (companies is not null)
+            list.AddRange(companies.Select(c => new SearchableSelectOption<int>(c.CompanyId, $"{c.Name} ({c.Code})", c.Code)));
+        return list;
+    }
+    private IReadOnlyList<SearchableSelectOption<int>> BuOptions()
+    {
+        var list = new List<SearchableSelectOption<int>> { new(0, "Choose a business unit…") };
+        if (businessUnits is not null)
+            list.AddRange(businessUnits.Select(b => new SearchableSelectOption<int>(b.BusinessUnitId, $"{b.Name} ({b.Code})", b.Code)));
+        return list;
+    }
+    private IReadOnlyList<SearchableSelectOption<int>> BrandFamilyOptions()
+    {
+        var list = new List<SearchableSelectOption<int>> { new(0, "— None —") };
+        if (brandFamilies is not null)
+            list.AddRange(brandFamilies.Select(bf => new SearchableSelectOption<int>(bf.BrandFamilyId, $"{bf.Name} ({bf.Code})", bf.Code)));
+        return list;
+    }
+
+    private bool isAdmin;
+    private int? userCompanyId;
+    private string? lockedCompanyCode;
+
+    private int companyId;
+    private int selectedBuId;
+
+    private string? currentUser;
+
+    // Import-from-staging
+    private bool importing;
+    private string? importMsg; private bool importOk;
+
+    // Business-unit form (editingBuId 0 = add mode, >0 = editing that id)
+    private string buCode = "", buName = "";
+    private bool buActive = true;
+    private int editingBuId;
+    private bool savingBu;
+    private string? buMsg; private bool buOk;
+
+    // Brand-family form
+    private string bfCode = "", bfName = "";
+    private bool bfFocused;
+    private bool bfActive = true;
+    private int editingBfId;
+    private bool savingBf;
+    private string? bfMsg; private bool bfOk;
+
+    // Product form
+    private string pCode = "", pName = "";
+    private int pBrandFamilyId;
+    private bool pFocused, pNewLaunch;
+    private bool pActive = true;
+    private int editingProductId;
+    private bool savingP;
+    private string? pMsg; private bool pOk;
+
+    // Oracle source mapping (SourceGrpId + dependent SourcePrdId) for the product form
+    private string pSourceGrpId = "", pSourcePrdId = "";
+    private IReadOnlyList<ProductGroupDto>? productGroups;
+    private IReadOnlyList<OracleProductDto> oracleProducts = [];
+
+    private IReadOnlyList<SearchableSelectOption<string>> ProductGroupOptions()
+    {
+        var list = new List<SearchableSelectOption<string>> { new("", "— None —") };
+        if (productGroups is not null)
+            list.AddRange(productGroups.Select(g => new SearchableSelectOption<string>(g.GrpId, $"{g.Name} ({g.GrpId})", g.GrpId)));
+        return list;
+    }
+    private IReadOnlyList<SearchableSelectOption<string>> OracleProductOptions()
+    {
+        var list = new List<SearchableSelectOption<string>> { new("", "— None —") };
+        list.AddRange(oracleProducts.Select(p => new SearchableSelectOption<string>(p.PrdId, $"{p.Name} ({p.PrdId})", p.PrdId)));
+        return list;
+    }
+
+    private async Task OnSourceGroupChanged()
+    {
+        pSourcePrdId = "";
+        oracleProducts = (companyId > 0 && !string.IsNullOrEmpty(pSourceGrpId))
+            ? await Api.GetOracleProductsByGroupAsync(companyId, pSourceGrpId)
+            : [];
+    }
+
+    [CascadingParameter] private Task<AuthenticationState>? AuthState { get; set; }
+
+    private string SelectedBuLabel =>
+        businessUnits?.FirstOrDefault(b => b.BusinessUnitId == selectedBuId) is { } b ? $"{b.Name} ({b.Code})" : "";
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (AuthState is not null)
+        {
+            var user = (await AuthState).User;
+            isAdmin = user.IsAdmin();
+            userCompanyId = user.CompanyId();
+            currentUser = user.Identity?.Name;
+        }
+
+        companies = await Api.GetCompaniesAsync();
+
+        if (!isAdmin && userCompanyId is int cid)
+        {
+            companyId = cid;
+            lockedCompanyCode = companies.FirstOrDefault(c => c.CompanyId == cid)?.Code ?? "";
+            await OnCompanyChanged();
+        }
+    }
+
+    private async Task OnCompanyChanged()
+    {
+        selectedBuId = 0;
+        brandFamilies = null;
+        products = null;
+        buMsg = bfMsg = pMsg = null;
+        editingBuId = editingBfId = editingProductId = 0;
+        pSourceGrpId = pSourcePrdId = ""; oracleProducts = [];
+        businessUnits = companyId > 0 ? await Api.ListBusinessUnitsAsync(companyId) : null;
+        productGroups = companyId > 0 ? await Api.GetProductGroupsAsync(companyId) : null;
+    }
+
+    private async Task OnBuChanged()
+    {
+        bfMsg = pMsg = null;
+        pBrandFamilyId = 0;
+        editingBfId = editingProductId = 0;
+        pSourceGrpId = pSourcePrdId = ""; oracleProducts = [];
+        if (selectedBuId > 0)
+        {
+            brandFamilies = await Api.GetBrandFamiliesAsync(selectedBuId);
+            products = await Api.GetProductsAsync(selectedBuId);
+        }
+        else { brandFamilies = null; products = null; }
+    }
+
+    private void StartEditBu(BusinessUnitRowDto b)
+    {
+        editingBuId = b.BusinessUnitId; buCode = b.Code; buName = b.Name; buActive = b.IsActive;
+        buMsg = null;
+    }
+    private void CancelEditBu() { editingBuId = 0; buCode = buName = ""; buActive = true; buMsg = null; }
+
+    private async Task SaveBusinessUnit()
+    {
+        buMsg = null;
+        if (companyId <= 0) { buMsg = "Choose a company first."; buOk = false; return; }
+        savingBu = true;
+        try
+        {
+            ConfigWriteResult r = editingBuId > 0
+                ? await Api.UpdateBusinessUnitAsync(editingBuId, new UpdateBusinessUnitRequest(buName.Trim(), buActive))
+                : await Api.CreateBusinessUnitAsync(new CreateBusinessUnitRequest(companyId, buCode.Trim(), buName.Trim(), buActive));
+            buMsg = r.Message; buOk = r.Success;
+            if (r.Success)
+            {
+                editingBuId = 0; buCode = buName = ""; buActive = true;
+                businessUnits = await Api.ListBusinessUnitsAsync(companyId);
+            }
+        }
+        catch (Exception ex) { buMsg = ex.Message; buOk = false; }
+        finally { savingBu = false; }
+    }
+
+    private async Task ToggleBuActive(BusinessUnitRowDto b)
+    {
+        var r = await Api.SetBusinessUnitActiveAsync(b.BusinessUnitId, !b.IsActive);
+        buMsg = r.Message; buOk = r.Success;
+        businessUnits = await Api.ListBusinessUnitsAsync(companyId);
+    }
+
+    private void StartEditBf(BrandFamilyDto bf)
+    {
+        editingBfId = bf.BrandFamilyId; bfCode = bf.Code; bfName = bf.Name; bfFocused = bf.IsFocused; bfActive = bf.IsActive;
+        bfMsg = null;
+    }
+    private void CancelEditBf() { editingBfId = 0; bfCode = bfName = ""; bfFocused = false; bfActive = true; bfMsg = null; }
+
+    private async Task SaveBrandFamily()
+    {
+        bfMsg = null;
+        if (selectedBuId <= 0) { bfMsg = "Choose a business unit first."; bfOk = false; return; }
+        savingBf = true;
+        try
+        {
+            ConfigWriteResult r = editingBfId > 0
+                ? await Api.UpdateBrandFamilyAsync(editingBfId, new UpdateBrandFamilyRequest(bfName.Trim(), bfFocused, bfActive))
+                : await Api.CreateBrandFamilyAsync(new CreateBrandFamilyRequest(selectedBuId, bfCode.Trim(), bfName.Trim(), bfFocused));
+            bfMsg = r.Message; bfOk = r.Success;
+            if (r.Success)
+            {
+                editingBfId = 0; bfCode = bfName = ""; bfFocused = false; bfActive = true;
+                brandFamilies = await Api.GetBrandFamiliesAsync(selectedBuId);
+            }
+        }
+        catch (Exception ex) { bfMsg = ex.Message; bfOk = false; }
+        finally { savingBf = false; }
+    }
+
+    private async Task ToggleBfActive(BrandFamilyDto bf)
+    {
+        var r = await Api.SetBrandFamilyActiveAsync(bf.BrandFamilyId, !bf.IsActive);
+        bfMsg = r.Message; bfOk = r.Success;
+        brandFamilies = await Api.GetBrandFamiliesAsync(selectedBuId);
+    }
+
+    private async Task StartEditProduct(ProductDto p)
+    {
+        editingProductId = p.ProductId; pCode = p.Code; pName = p.Name;
+        pBrandFamilyId = p.BrandFamilyId ?? 0; pFocused = p.IsFocusedBrand; pNewLaunch = p.IsNewLaunch; pActive = p.IsActive;
+        pSourceGrpId = p.SourceGrpId ?? ""; pSourcePrdId = p.SourcePrdId ?? "";
+        oracleProducts = (companyId > 0 && !string.IsNullOrEmpty(pSourceGrpId))
+            ? await Api.GetOracleProductsByGroupAsync(companyId, pSourceGrpId) : [];
+        pMsg = null;
+    }
+    private void CancelEditProduct()
+    {
+        editingProductId = 0; pCode = pName = ""; pBrandFamilyId = 0; pFocused = pNewLaunch = false; pActive = true;
+        pSourceGrpId = pSourcePrdId = ""; oracleProducts = []; pMsg = null;
+    }
+
+    private async Task SaveProduct()
+    {
+        pMsg = null;
+        if (selectedBuId <= 0) { pMsg = "Choose a business unit first."; pOk = false; return; }
+        savingP = true;
+        try
+        {
+            var grp = string.IsNullOrEmpty(pSourceGrpId) ? null : pSourceGrpId;
+            var prd = string.IsNullOrEmpty(pSourcePrdId) ? null : pSourcePrdId;
+            ConfigWriteResult r = editingProductId > 0
+                ? await Api.UpdateProductAsync(editingProductId, new UpdateProductRequest(
+                    pBrandFamilyId > 0 ? pBrandFamilyId : null, pName.Trim(), pFocused, pNewLaunch, pActive, grp, prd))
+                : await Api.CreateProductAsync(new CreateProductRequest(
+                    selectedBuId, pBrandFamilyId > 0 ? pBrandFamilyId : null,
+                    pCode.Trim(), pName.Trim(), pFocused, pNewLaunch, grp, prd));
+            pMsg = r.Message; pOk = r.Success;
+            if (r.Success)
+            {
+                editingProductId = 0; pCode = pName = ""; pBrandFamilyId = 0; pFocused = pNewLaunch = false; pActive = true;
+                pSourceGrpId = pSourcePrdId = ""; oracleProducts = [];
+                products = await Api.GetProductsAsync(selectedBuId);
+            }
+        }
+        catch (Exception ex) { pMsg = ex.Message; pOk = false; }
+        finally { savingP = false; }
+    }
+
+    private async Task ToggleProductActive(ProductDto p)
+    {
+        var r = await Api.SetProductActiveAsync(p.ProductId, !p.IsActive);
+        pMsg = r.Message; pOk = r.Success;
+        products = await Api.GetProductsAsync(selectedBuId);
+    }
+
+    private async Task ImportFromStaging()
+    {
+        importMsg = null;
+        if (companyId <= 0) { importMsg = "Choose a company first."; importOk = false; return; }
+        importing = true;
+        try
+        {
+            var r = await Api.ImportReferenceDataAsync(companyId, currentUser);
+            importMsg = r.Message; importOk = r.Success;
+            if (r.Success)
+            {
+                businessUnits = await Api.ListBusinessUnitsAsync(companyId);
+                if (selectedBuId > 0)
+                {
+                    brandFamilies = await Api.GetBrandFamiliesAsync(selectedBuId);
+                    products = await Api.GetProductsAsync(selectedBuId);
+                }
+            }
+        }
+        catch (Exception ex) { importMsg = ex.Message; importOk = false; }
+        finally { importing = false; }
+    }
+}

@@ -1,0 +1,36 @@
+﻿<div class="sb-brand">
+    <div class="sb-logo">IE</div>
+    <div class="sb-brand-text">
+        <span class="sb-name">Incentive Engine</span>
+        <span class="sb-tag">Policy Platform</span>
+    </div>
+</div>
+
+<nav class="sb-nav">
+    <NavLink class="sb-link" href="" Match="NavLinkMatch.All">
+        <span class="sb-ico">▚</span> <span>Dashboard</span>
+    </NavLink>
+    <NavLink class="sb-link" href="policies">
+        <span class="sb-ico">≣</span> <span>Policy Builder</span>
+    </NavLink>
+    <NavLink class="sb-link" href="setup">
+        <span class="sb-ico">⚙</span> <span>Reference Data</span>
+    </NavLink>
+    <NavLink class="sb-link" href="run">
+        <span class="sb-ico">▶</span> <span>Run Console</span>
+    </NavLink>
+    <AuthorizeView Roles="Admin">
+        <NavLink class="sb-link" href="data-sync">
+            <span class="sb-ico">⟳</span> <span>Data Sync</span>
+        </NavLink>
+    </AuthorizeView>
+</nav>
+
+<div class="sb-footer">
+    <AuthorizeView>
+        <Authorized>
+            <span class="sb-footer-label">Signed in as</span>
+            <span class="sb-footer-user">@context.User.DisplayName()</span>
+        </Authorized>
+    </AuthorizeView>
+</div>
